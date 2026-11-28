@@ -327,7 +327,8 @@ function showSavedBanner() {
   setTimeout(() => banner.classList.add('hidden'), 1800);
 }
 
-const app = new App({ name: 'Notify Me', version: '1.0.0' }, {});
+const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.1';
+const app = new App({ name: 'Notify Me', version: APP_VERSION }, {});
 
 function applyStatePayload(payload) {
   if (!payload || typeof payload !== 'object') return;

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadBridgeState, loadConfig } from '../shared/config.mjs';
+import { ensureDaemonRunning } from '../shared/daemon-autostart.mjs';
 import { resolveDataDir } from '../shared/paths.mjs';
 import { appendHistory } from '../shared/history.mjs';
 import { writeLog } from '../shared/logger.mjs';
@@ -16,6 +17,7 @@ import { dispatchExternalNotifications } from '../core/external.mjs';
 import { getOsForegroundState, sendOsNotification } from '../notifiers/index.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
+const PLUGIN_ROOT = path.resolve(path.dirname(__filename), '..');
 
 function getArg(flag, fallback = '') {
   const idx = process.argv.indexOf(flag);
@@ -232,6 +234,7 @@ export async function processHook(hookType, payload, { dataDir } = {}) {
   if (bridgeRes && bridgeRes.ok) {
     return { via: 'cdp-bridge', ...bridgeRes };
   }
+  void ensureDaemonRunning({ pluginRoot: PLUGIN_ROOT, dataDir: resolvedDir }).catch(() => {});
 
   // Fallback when CDP daemon is not running
   const cfg = loadConfig(resolvedDir);

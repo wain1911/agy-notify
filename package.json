@@ -1,8 +1,17 @@
 {
   "name": "agy-notify",
   "version": "1.0.1",
-  "description": "Smart desktop notifications, Antigravity default sound, anti-disturb quiet rules, and external webhook forwarding for Google Antigravity.",
+  "description": "Smart desktop notifications, Antigravity built-in chimes, Windows interactive toast (click-to-focus, quick reply, Allow Once/Reject), anti-disturb rules, structured logs, and webhook forwarding for Google Antigravity.",
   "type": "module",
+  "author": "wain1911",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wain1911/agy-notify.git"
+  },
+  "homepage": "https://github.com/wain1911/agy-notify#readme",
+  "bugs": {
+    "url": "https://github.com/wain1911/agy-notify/issues"
+  },
   "engines": {
     "node": ">=22.0.0"
   },
@@ -11,7 +20,8 @@
     "test": "node --test test/*.test.mjs",
     "install:local": "node scripts/install.mjs",
     "uninstall:local": "node scripts/uninstall.mjs",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "pack:release": "node scripts/pack-release.mjs"
   },
   "keywords": [
     "antigravity",

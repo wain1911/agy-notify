@@ -60,7 +60,7 @@ test('hooks/dispatch.mjs CLI outputs valid JSON contract and never blocks', () =
       {
         input: JSON.stringify({ conversationId: 'c1', toolCall: { name: 'read_file', args: {} } }),
         encoding: 'utf8',
-        env: { ...process.env, AGY_NOTIFY_DATA_DIR: tmpData }
+        env: { ...process.env, AGY_NOTIFY_DATA_DIR: tmpData, AGY_NOTIFY_NO_AUTOSTART: '1' }
       }
     );
     assert.equal(resPre.status, 0);
@@ -72,7 +72,7 @@ test('hooks/dispatch.mjs CLI outputs valid JSON contract and never blocks', () =
       {
         input: JSON.stringify({ conversationId: 'c1', toolCall: { name: 'write_file', args: {} } }),
         encoding: 'utf8',
-        env: { ...process.env, AGY_NOTIFY_DATA_DIR: tmpData }
+        env: { ...process.env, AGY_NOTIFY_DATA_DIR: tmpData, AGY_NOTIFY_NO_AUTOSTART: '1' }
       }
     );
     assert.equal(resPost.status, 0);
@@ -84,7 +84,7 @@ test('hooks/dispatch.mjs CLI outputs valid JSON contract and never blocks', () =
       {
         input: JSON.stringify({ conversationId: 'c1', terminationReason: 'USER_CANCELED' }),
         encoding: 'utf8',
-        env: { ...process.env, AGY_NOTIFY_DATA_DIR: tmpData }
+        env: { ...process.env, AGY_NOTIFY_DATA_DIR: tmpData, AGY_NOTIFY_NO_AUTOSTART: '1' }
       }
     );
     assert.equal(resStop.status, 0);

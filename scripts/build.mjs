@@ -27,6 +27,9 @@ function copyDirRecursive(src, dst) {
 }
 
 async function build() {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const appVersion = String(pkg.version || '1.0.1');
+
   fs.rmSync(OUT_DIR, { recursive: true, force: true });
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
@@ -78,6 +81,9 @@ async function build() {
     format: 'esm',
     platform: 'browser',
     target: ['es2022'],
+    define: {
+      __AGY_NOTIFY_VERSION__: JSON.stringify(appVersion)
+    },
     minify: true
   });
   const jsCode = uiBundle.outputFiles[0].text;
@@ -99,6 +105,9 @@ async function build() {
     format: 'esm',
     target: ['node22'],
     outfile: path.join(OUT_DIR, 'mcp', 'server.mjs'),
+    define: {
+      __AGY_NOTIFY_VERSION__: JSON.stringify(appVersion)
+    },
     banner: {
       js: `import { createRequire as __agyCreateRequire } from 'node:module';\nconst require = __agyCreateRequire(import.meta.url);\n`
     },
@@ -110,11 +119,11 @@ async function build() {
     name: 'agy-notify',
     displayName: 'Notify Me · 消息提醒',
     description:
-      'Desktop alerts with Antigravity default sound, anti-disturb quiet rules, focus auto-dismiss, and Discord/Bark/Gotify/Webhook forwarding.',
-    version: '1.0.0',
+      'Antigravity notifications with built-in chimes, interactive Windows toast (click-to-focus, quick reply, Allow Once/Reject), 10s auto-dismiss, structured error logs, and Discord/Bark/Gotify/Webhook forwarding.',
+    version: appVersion,
     logo: 'assets/logo.svg',
     author: {
-      name: 'agy-notify contributors'
+      name: 'wain1911 / agy-notify contributors'
     },
     suggestedPrompts: [
       'Open Notify Me settings to configure alerts and webhooks',

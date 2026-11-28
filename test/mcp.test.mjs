@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 function startMcpClient(serverPath, dataDir) {
   const child = spawn(process.execPath, [serverPath], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, AGY_NOTIFY_DATA_DIR: dataDir }
+    env: { ...process.env, AGY_NOTIFY_DATA_DIR: dataDir, AGY_NOTIFY_NO_AUTOSTART: '1' }
   });
   let buf = '';
   const pending = new Map();
@@ -67,12 +67,17 @@ test('bundled MCP server exposes open_notify_settings, app-only tools, and setti
   const client = startMcpClient(bundleServer, tmpDir);
 
   try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(path.resolve('dist/plugin/plugin.json'), 'utf8'));
+    assert.equal(manifest.version, pkg.version);
+
     const init = await client.request('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'test-harness', version: '1.0.0' }
+      clientInfo: { name: 'test-harness', version: pkg.version }
     });
     assert.equal(init.serverInfo.name, 'agy-notify');
+    assert.equal(init.serverInfo.version, pkg.version);
     client.notify('notifications/initialized', {});
 
     const toolsRes = await client.request('tools/list', {});

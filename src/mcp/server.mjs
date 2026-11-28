@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadBridgeState, loadConfig, saveConfig } from '../shared/config.mjs';
+import { ensureDaemonRunning } from '../shared/daemon-autostart.mjs';
 import { clearHistory, readHistory } from '../shared/history.mjs';
 import { readLogs } from '../shared/logger.mjs';
 import { resolveLang, t } from '../shared/i18n.mjs';
@@ -19,6 +20,8 @@ import { dismissOsNotifications, sendOsNotification } from '../notifiers/index.m
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const PLUGIN_ROOT = path.resolve(__dirname, '..');
+const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.1';
 
 const APP_URI = 'ui://agy-notify/settings.html';
 const APP_MIME = 'text/html;profile=mcp-app';
@@ -62,6 +65,7 @@ async function getLiveBridgeStatus() {
   if (health && health.ok) {
     return health;
   }
+  void ensureDaemonRunning({ pluginRoot: PLUGIN_ROOT, dataDir: DATA_DIR }).catch(() => {});
   return { ok: false, cdpConnected: false, mode: 'hooks-fallback' };
 }
 
@@ -75,7 +79,7 @@ async function buildStateSnapshot() {
 
 export function createNotifyMcpServer() {
   const server = new McpServer(
-    { name: 'agy-notify', version: '1.0.0' },
+    { name: 'agy-notify', version: APP_VERSION },
     { capabilities: { resources: {}, tools: {} } }
   );
 
@@ -276,6 +280,7 @@ const isDirectRun =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 
 if (isDirectRun) {
+  void ensureDaemonRunning({ pluginRoot: PLUGIN_ROOT, dataDir: DATA_DIR }).catch(() => {});
   const server = createNotifyMcpServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

@@ -1,0 +1,174 @@
+# agy-notify (Notify Me)
+
+[English](README-en.md) | [简体中文](README.md)
+
+> Adapted from [chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me) for **Google Antigravity**.
+
+A non-invasive notification plugin for **Google Antigravity** featuring approval, plan review, question, reply-completion, and error alerts, Antigravity's built-in notification chimes, anti-disturb quiet rules, 10-second auto-dismiss, window title status badges, interactive Windows toast actions (click-to-focus, inline reply box, Allow Once / Reject), structured error-code logging, and external webhook forwarding (Discord / Bark / Gotify / Custom Webhook).
+
+---
+
+## Purpose & Typical Use Cases
+
+1. **Unattended Long Tasks & Parallel Conversations**  
+   Run builds, tests, refactors, or multiple concurrent chats in Antigravity while working in your editor, browser, or other apps. Whenever an agent requests **tool/command approval**, waits for **Artifact plan review**, **asks a question**, **finishes a reply**, or **stops with an error/limit**, `agy-notify` alerts you immediately.
+2. **Zero-Switch Desktop Interaction (Windows Interactive Toasts)**  
+   - **Click the toast body**: Forces Antigravity to the foreground and navigates directly to the originating conversation.  
+   - **Inline reply box**: Type a follow-up directly in the Windows notification and click **Send** to submit it to the agent without switching windows.  
+   - **Quick approval buttons**: Approval alerts include **Allow Once** and **Reject** actions (protected by 5-minute single-use `nonce` tokens, and strictly excluding "Always Allow" to prevent accidental permanent grants).
+3. **Anti-Disturb & Privacy Controls**  
+   Defaults to **Mute Active Chat Only** so the conversation you are already watching stays quiet. Pending alerts auto-dismiss after **10 seconds** (default) and/or immediately when you return focus to Antigravity. Local and external privacy toggles let you hide command/reply details when screen-sharing or forwarding to shared channels.
+4. **Away-from-Desk Mobile & Team Forwarding**  
+   Forward critical notifications to **Discord**, **Bark (iOS)**, **Gotify**, or any custom `POST JSON Webhook`.
+5. **Non-Invasive Security Boundaries**  
+   Never modifies `app.asar`, never injects elements into the Antigravity titlebar DOM (staying compatible with UI themes/extensions such as Chuanban and ContextViewer), and never intercepts `run_command` in `PreToolUse` (never bypasses Antigravity's official command approval).
+
+---
+
+## Key Features
+
+- **Covered Events**:
+  - `needs_you`: Live approval prompt cards (via CDP DOM observer), Artifact plan reviews (`PostToolUse` `RequestFeedback`), and agent questions (`PreToolUse` `ask_question`).
+  - `reply_finished`: Turn completion (`Stop` hook with tail snippet extraction; automatically ignores `USER_CANCELED`).
+  - `error`: Interruptions such as `ERROR`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS`, and `MAX_TOKEN_BUDGET_EXCEEDED`.
+  - Optional filtering of nested subagent steps (`events.ignoreSubagents`, enabled by default).
+- **Native Antigravity Sound & Duplicate Suppression**:
+  - Fetches and caches Antigravity's same-origin MP3 assets (`/antigravityActionRequired.mp3` and `/antigravityCascadeDone.mp3`) via CDP while keeping the OS toast muted (`<audio silent="true"/>`), avoiding the generic Windows chime.
+  - Intercepts Antigravity's redundant `window.fetch` calls for those two alert MP3s (without affecting `/voices/` or other requests) and enforces a 2-second per-sound cooldown so chimes never double-play.
+- **Quiet Policies, Auto-Dismiss & Title Badges**:
+  - Quiet policies: `mute_active_conversation` (default), `background_only`, `always`.
+  - Auto-dismiss modes: `both` (timed + dismiss on focus, default `10s`), `on_focus`, `timed`.
+  - Window title prefixes (`Needs you · ` / `Done · ` / `Error · `, or localized Chinese equivalents) automatically clear on focus.
+- **Visual Settings Panel**:
+  - Native MCP App (`open_notify_settings`) accessible as **Notify Me** in the left sidebar and side-pane `+` menu, with auto-save, bilingual UI (`auto` / `zh-CN` / `en`), local/external test triggers, and recent notification history.
+
+---
+
+## Interactive Toast Mode & Single-Popup Setup (Important)
+
+At the very top of the **Notify Me** panel is the **Interactive Desktop Toast** master toggle (`local.interactiveToast`, enabled by default):
+
+- **Enabled (default)**: `agy-notify` renders full interactive Windows WinRT toasts with click-to-focus, an inline reply input box, and Allow Once / Reject buttons.  
+  > **Important**: Because Electron freezes `window.nativeNotifications`, external plugins cannot suppress Antigravity's built-in popups via code. To avoid seeing two popups, manually turn off **Enable notifications for agent** in Antigravity **Settings → Notifications**.
+- **Disabled**: No Antigravity client setting change is required. The daemon falls back to `builtin_deferred` mode for background/non-active alerts—reusing Antigravity's built-in popup while still playing a single native chime, updating the window title badge, and dispatching external webhooks.
+
+---
+
+## Architecture & Safety Boundaries
+
+`agy-notify` uses a three-layer hybrid architecture that works out of the box and upgrades automatically when Antigravity exposes CDP:
+
+1. **Native Plugin Layer (`plugin.json` + `hooks.json` + MCP App UI)**
+   - `hooks/dispatch.mjs` handles `PreToolUse` (`ask_question` only), `PostToolUse` (`write_file|edit_file` with `RequestFeedback: true`), and `Stop`, failing open within `< 1.2s` so agent execution is never blocked.
+   - `mcp/server.mjs` serves `open_notify_settings`, internal app-only state/test tools, and the single-file bundled `ui/settings.html`.
+2. **Silent Desktop CDP Bridge Daemon (`daemon/cdp-bridge.mjs` + `daemon/renderer-probe.js`)**
+   - Listens on an ephemeral loopback HTTP port (`127.0.0.1`, persisted in `bridge.json` with `x-agy-notify-token` auth and loopback-only CORS).
+   - Communicates via CDP `Runtime.addBinding` (`__agyNotifyBridgeSend`) to track window focus, active conversation ID, live approval card transitions, inline input focus/text insertion, and duplicate sound suppression.
+3. **Windows Native WinRT Toast Host (`notifiers/win32-toast-host.cs` → `win32-toast-host.exe`)**
+   - Compiled during `npm run build` using Windows' built-in `.NET Framework 4.8` `csc.exe` with zero external SDK dependencies.
+   - Keeps `ToastNotification` objects alive over a persistent JSON-lines stdio IPC channel, captures `Activated` / `Dismissed` / `Failed` events, and uses `AttachThreadInput` + `SetForegroundWindow` on activation to reliably bring Antigravity to the foreground.
+   - Falls back gracefully to standard OS notifications (WinRT Toast on Windows, `osascript` on macOS, `notify-send` on Linux) when CDP is unavailable.
+
+---
+
+## Platform Support & Prerequisites
+
+- **Runtime**: **Node.js >= 22.0.0**
+- **Windows 10 / 11 (Full Support)**:
+  - Building `win32-toast-host.exe` uses built-in `.NET Framework 4.8` (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` and system `WinMetadata`—no Visual Studio or extra SDK required).
+  - `install.mjs` registers and starts the `AgyNotifyCdpBridge` logon Scheduled Task (falling back to `HKCU\...\Run` if needed).
+- **macOS / Linux (Code-Level Support)**:
+  - Supports lifecycle hooks, standard OS notifications (`osascript` / `notify-send`), autostart services (`launchd` / `systemd --user`), and all external webhooks; interactive toast buttons and inline reply inputs are Windows-specific.
+- **Marketplace Metadata**: Includes `agy-market.json` for AGY Market discovery and distribution.
+
+---
+
+## Quick Start & Common Commands
+
+```bash
+npm install
+npm run build
+npm run install:local
+npm run verify
+```
+
+- **Send an interactive local test toast right away**:
+
+```bash
+node scripts/verify.mjs --test-toast
+```
+
+- **Uninstall** (pass `--purge-data` to also remove `~/.gemini/antigravity/agy-notify`):
+
+```bash
+npm run uninstall:local
+# Or remove runtime data as well:
+node scripts/uninstall.mjs --purge-data
+```
+
+---
+
+## Runtime Data, Structured Logs & Error Codes
+
+Runtime files are stored under `~/.gemini/antigravity/agy-notify/` (override via `AGY_NOTIFY_DATA_DIR`):
+
+| File | Purpose |
+| :--- | :--- |
+| `config.json` | Persisted settings (`local.autoDismissSeconds: 10`, `local.interactiveToast: true`, etc.) |
+| `bridge.json` | Active daemon loopback port, PID, and bearer token |
+| `history.jsonl` | Recent dispatched notifications shown in the Settings UI |
+| `events.log.jsonl` | **Structured JSONL diagnostic & error log** (auto-rotates at 512 KB) |
+| `daemon.log` | **Human-readable text log** mirrored in sync with `events.log.jsonl` |
+
+### Key Event & Error Codes
+
+| Code | Level | Meaning & Troubleshooting |
+| :--- | :--- | :--- |
+| `DAEMON` / `CDP_ATTACHED` | `INFO` | Daemon listening status and successful attachment to an Antigravity renderer target |
+| `TOAST_SHOWN` / `TOAST_ACTIVATED` / `TOAST_DISMISSED` | `INFO` | WinRT toast display, activation (focus/reply/approve), and dismissal reason |
+| `APPROVE_CLICKED` / `REPLY_SENT` | `INFO` | CDP click on an approval card button or inline reply submitted to chat input |
+| `ERR_TOAST_SHOW` / `ERR_TOAST_FAILED` | `ERROR` | WinRT toast display or activation failure with hexadecimal `HRESULT` (e.g. `0x80070490`) |
+| `ERR_TOAST_HOST_EXIT` / `ERR_TOAST_HOST_SPAWN` | `ERROR` | `win32-toast-host.exe` exited unexpectedly or failed to spawn |
+| `ERR_APPROVE_NONCE` / `ERR_REPLY_NONCE` | `WARN` | Single-use action `nonce` expired (> 5 minutes) or already consumed |
+| `ERR_APPROVE_BTN_NOT_FOUND` / `ERR_REPLY_INPUT_NOT_FOUND` | `ERROR` | Matching approval button or chat input element not found in the active renderer |
+| `ERR_CDP_ATTACH` / `ERR_HOOK_DISPATCH` | `WARN`/`ERROR` | CDP attachment failure or hook dispatcher exception (hooks still fail open) |
+| `ERR_EXTERNAL_SEND` / `ERR_OS_NOTIFY` | `ERROR` | External webhook failure (with HTTP status) or OS fallback notification failure |
+
+---
+
+## External Webhook Payload
+
+Supported channels: **Discord Webhook**, **Bark** (`serverUrl/push`), **Gotify** (`serverUrl/message?token=...`), and **Custom POST JSON Webhook** (with optional custom auth header).
+
+Payload sent to custom `POST` JSON webhooks:
+
+```json
+{
+  "source": "agy-notify",
+  "event": "needs_you",
+  "subtype": "approval",
+  "title": "Approval needed · Auth refactor",
+  "body": "A tool or command is waiting for your approval.",
+  "sessionId": "4e7581b6-...",
+  "conversationTitle": "Auth refactor",
+  "time": "2026-11-28T07:30:00.000Z"
+}
+```
+
+---
+
+## Development & Tests
+
+```bash
+npm run build
+npm test
+```
+
+The test suite (`node --test test/*.test.mjs`) includes **25 unit tests** covering config normalization and atomic persistence, quiet policy evaluation, external webhook dispatching, hook payload mapping and CLI fail-open behavior, MCP App server/UI bundling, WinRT XML generation, renderer probe DOM matching & sound dedupe, and interactive bridge approval/reply flows.
+
+---
+
+## License & Credits
+
+- **License**: MIT — see [LICENSE](LICENSE)
+- **Credits**: Inspired by and adapted from [chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me).

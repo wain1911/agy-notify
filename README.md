@@ -82,4 +82,4 @@ npm test
 
 ## License
 
-MIT
+MIT —— 见 LICENSE

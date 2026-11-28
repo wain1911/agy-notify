@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pluginRoot": "dist/plugin",
+  "pluginRoot": ".",
   "categories": ["productivity", "developer-tools"],
   "tags": ["notification", "sound", "desktop-alert", "antigravity"],
   "platforms": ["win32", "darwin", "linux"],

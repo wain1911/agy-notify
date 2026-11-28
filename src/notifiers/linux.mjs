@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 
-export function sendLinuxNotification({ title, body, silent = false, autoDismissSeconds = 8 }) {
+export function sendLinuxNotification({ title, body, silent = false, autoDismissSeconds = 10 }) {
   return new Promise((resolve) => {
     const args = [];
     if (autoDismissSeconds > 0) {

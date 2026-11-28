@@ -46,32 +46,54 @@ function syncDirInPlace(src, dst) {
   }
 }
 
-function stopExistingDaemon(dataDir) {
+function stopExistingDaemon(dataDir, pluginDir = '') {
   const pidFile = resolvePidFilePath(dataDir);
   try {
-    if (!fs.existsSync(pidFile)) return;
-    const oldPid = Number.parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
-    if (!Number.isInteger(oldPid) || oldPid <= 0 || oldPid === process.pid) return;
-    if (process.platform === 'win32') {
-      const probe = spawnSync(
-        'powershell.exe',
-        ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId = ${oldPid}").CommandLine`],
-        { encoding: 'utf8', windowsHide: true, timeout: 4000 }
-      );
-      if (!String(probe.stdout || '').includes('cdp-bridge')) return;
-    }
-    process.kill(oldPid, 'SIGTERM');
-    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-    for (let i = 0; i < 15; i++) {
-      try {
-        process.kill(oldPid, 0);
-        Atomics.wait(sleepBuf, 0, 0, 100);
-      } catch {
-        break;
+    if (fs.existsSync(pidFile)) {
+      const oldPid = Number.parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+      if (Number.isInteger(oldPid) && oldPid > 0 && oldPid !== process.pid) {
+        let shouldKill = true;
+        if (process.platform === 'win32') {
+          const probe = spawnSync(
+            'powershell.exe',
+            ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId = ${oldPid}").CommandLine`],
+            { encoding: 'utf8', windowsHide: true, timeout: 4000 }
+          );
+          shouldKill = String(probe.stdout || '').includes('cdp-bridge');
+        }
+        if (shouldKill) {
+          process.kill(oldPid, 'SIGTERM');
+          const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+          for (let i = 0; i < 15; i++) {
+            try {
+              process.kill(oldPid, 0);
+              Atomics.wait(sleepBuf, 0, 0, 100);
+            } catch {
+              break;
+            }
+          }
+        }
       }
     }
   } catch {
     // Ignore stop errors
+  }
+
+  if (process.platform === 'win32' && pluginDir) {
+    try {
+      const safeDir = pluginDir.replace(/'/g, "''");
+      spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          `Get-CimInstance Win32_Process -Filter "Name = 'win32-toast-host.exe'" | Where-Object { $_.ExecutablePath -like '${safeDir}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+        ],
+        { encoding: 'utf8', windowsHide: true, timeout: 4000 }
+      );
+    } catch {
+      // Ignore stray toast host stop error
+    }
   }
 }
 
@@ -199,7 +221,7 @@ async function main() {
   const existingCfg = loadConfig(dataDir);
   saveConfig(existingCfg, dataDir);
 
-  stopExistingDaemon(dataDir);
+  stopExistingDaemon(dataDir, pluginDir);
   syncDirInPlace(DIST_PLUGIN, pluginDir);
 
   const daemonPath = path.join(pluginDir, 'daemon', 'cdp-bridge.mjs');

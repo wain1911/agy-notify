@@ -15,21 +15,51 @@ export function escapeXml(text) {
 
 /**
  * Build Windows WinRT Toast XML using Windows default notification sound
- * (matching Electron Notification's default OS toast sound) or silent mode.
+ * (matching Electron Notification's default OS toast sound) or silent mode,
+ * with optional launch arguments, inline reply input, and action buttons.
  */
-export function buildWin32ToastXml({ title, body, silent = false }) {
+export function buildWin32ToastXml({
+  title,
+  body,
+  silent = false,
+  launch = '',
+  actions = null,
+  input = null
+}) {
   const safeTitle = escapeXml(title || 'Antigravity');
   const safeBody = escapeXml(body || '');
   const audioEl = silent
     ? '<audio silent="true"/>'
     : '<audio src="ms-winsoundevent:Notification.Default"/>';
 
+  const openTag = launch ? `<toast launch="${escapeXml(launch)}">` : '<toast>';
+
+  let actionsXml = '';
+  const hasInput = Boolean(input && typeof input === 'object');
+  const actionList = Array.isArray(actions) ? actions.filter((a) => a && a.label) : [];
+  if (hasInput || actionList.length > 0) {
+    let inner = '';
+    if (hasInput) {
+      const inputId = escapeXml(input.id || 'reply');
+      const placeholder = escapeXml(input.placeholder || '');
+      const sendLabel = escapeXml(input.sendLabel || 'Send');
+      const sendArgs = escapeXml(input.sendArguments || '');
+      inner += `<input id="${inputId}" type="text" placeHolderContent="${placeholder}"/>`;
+      inner += `<action content="${sendLabel}" arguments="${sendArgs}" hint-inputId="${inputId}"/>`;
+    }
+    for (const act of actionList) {
+      inner += `<action content="${escapeXml(act.label)}" arguments="${escapeXml(act.arguments || '')}"/>`;
+    }
+    actionsXml = `<actions>${inner}</actions>`;
+  }
+
   return (
-    `<toast>` +
+    openTag +
     `<visual><binding template="ToastGeneric">` +
     `<text>${safeTitle}</text>` +
     (safeBody ? `<text>${safeBody}</text>` : '') +
     `</binding></visual>` +
+    actionsXml +
     audioEl +
     `</toast>`
   );
@@ -183,7 +213,12 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class AgyWinFocus {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
 }
@@ -191,8 +226,19 @@ public static class AgyWinFocus {
 $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like '*Antigravity*' -and $_.MainWindowHandle -ne [IntPtr]::Zero }
 foreach ($p in $procs) {
   $h = $p.MainWindowHandle
-  if ([AgyWinFocus]::IsIconic($h)) { [AgyWinFocus]::ShowWindow($h, 9) | Out-Null }
+  $fg = [AgyWinFocus]::GetForegroundWindow()
+  [uint32]$fgPid = 0
+  $fgTid = if ($fg -ne [IntPtr]::Zero) { [AgyWinFocus]::GetWindowThreadProcessId($fg, [ref]$fgPid) } else { [uint32]0 }
+  [uint32]$tPid = 0
+  $tTid = [AgyWinFocus]::GetWindowThreadProcessId($h, [ref]$tPid)
+  $curTid = [AgyWinFocus]::GetCurrentThreadId()
+  if ($fgTid -ne 0 -and $fgTid -ne $curTid) { [AgyWinFocus]::AttachThreadInput($curTid, $fgTid, $true) | Out-Null }
+  if ($tTid -ne 0 -and $tTid -ne $curTid -and $tTid -ne $fgTid) { [AgyWinFocus]::AttachThreadInput($curTid, $tTid, $true) | Out-Null }
+  if ([AgyWinFocus]::IsIconic($h)) { [AgyWinFocus]::ShowWindow($h, 9) | Out-Null } else { [AgyWinFocus]::ShowWindow($h, 5) | Out-Null }
+  [AgyWinFocus]::BringWindowToTop($h) | Out-Null
   [AgyWinFocus]::SetForegroundWindow($h) | Out-Null
+  if ($tTid -ne 0 -and $tTid -ne $curTid -and $tTid -ne $fgTid) { [AgyWinFocus]::AttachThreadInput($curTid, $tTid, $false) | Out-Null }
+  if ($fgTid -ne 0 -and $fgTid -ne $curTid) { [AgyWinFocus]::AttachThreadInput($curTid, $fgTid, $false) | Out-Null }
   break
 }
 `;

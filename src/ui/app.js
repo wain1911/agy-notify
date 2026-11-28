@@ -20,6 +20,8 @@ const UI_STRINGS = {
     evIgnoreSubagents: '忽略子代理内部步骤',
     evIgnoreSubagentsHint: '仅在主对话需要你或结束时提醒，避免子任务刷屏',
     secLocal: '本地通知与默认音效',
+    locInteractiveToast: '交互式桌面通知（点击跳回 / 回复输入框 / 允许一次与拒绝）',
+    locInteractiveToastHint: '提示：需先在 Antigravity 客户端「Settings → Notifications」中关闭「Enable notifications for agent」才可使用（避免出现两个弹窗）；关闭此开关则回退为复用客户端自带弹窗。',
     locEnabled: '启用本地桌面通知',
     locEnabledHint: '支持点击通知唤起窗口，并自动跳转到对应会话',
     sndEnabled: '播放 Antigravity 默认提示音',
@@ -78,6 +80,8 @@ const UI_STRINGS = {
     evIgnoreSubagents: 'Ignore Subagent Internal Steps',
     evIgnoreSubagentsHint: 'Avoid noisy alerts from nested subagents',
     secLocal: 'Local Alerts & Default Sound',
+    locInteractiveToast: 'Interactive Desktop Toast (Click-to-Focus / Quick Reply / Allow Once & Reject)',
+    locInteractiveToastHint: 'Note: Turn off "Enable notifications for agent" in Antigravity Settings → Notifications to use without duplicate popups; switch off to reuse Antigravity built-in popups.',
     locEnabled: 'Enable Desktop Notifications',
     locEnabledHint: 'Click any notification to restore Antigravity and open the chat',
     sndEnabled: 'Play Antigravity Default Sound',
@@ -214,6 +218,7 @@ function bindConfigToDom(cfg) {
   setChecked('cfg-ev-ignoreSubagents', cfg.events?.ignoreSubagents);
 
   setChecked('cfg-loc-enabled', cfg.local?.enabled);
+  setChecked('cfg-loc-interactiveToast', cfg.local?.interactiveToast);
   setChecked('cfg-snd-enabled', cfg.sound?.enabled);
   setVal('cfg-loc-quietPolicy', cfg.local?.quietPolicy);
   setVal('cfg-loc-autoDismissMode', cfg.local?.autoDismissMode);
@@ -269,9 +274,10 @@ function readConfigFromDom() {
     },
     local: {
       enabled: checked('cfg-loc-enabled'),
+      interactiveToast: checked('cfg-loc-interactiveToast'),
       quietPolicy: val('cfg-loc-quietPolicy'),
       autoDismissMode: val('cfg-loc-autoDismissMode'),
-      autoDismissSeconds: Number.parseInt(val('cfg-loc-autoDismissSeconds'), 10) || 8,
+      autoDismissSeconds: Number.parseInt(val('cfg-loc-autoDismissSeconds'), 10) || 10,
       dismissOnFocus: checked('cfg-loc-dismissOnFocus'),
       titleBadge: checked('cfg-loc-titleBadge'),
       suppressBuiltinDuplicates: checked('cfg-loc-suppressBuiltinDuplicates')

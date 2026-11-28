@@ -118,6 +118,16 @@ h1 {
   grid-column: 1 / -1;
 }
 
+.card-interactive {
+  border-left: 3px solid var(--accent);
+}
+.card-interactive .row {
+  padding: 2px 0;
+}
+.hint-notice {
+  color: var(--warn-text);
+}
+
 .card h2 {
   margin: 0 0 10px;
   font-size: 14px;

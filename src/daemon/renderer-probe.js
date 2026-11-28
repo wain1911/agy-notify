@@ -30,7 +30,7 @@
         enabled: true,
         dismissOnFocus: true,
         autoDismissMode: 'both',
-        autoDismissSeconds: 8,
+        autoDismissSeconds: 10,
         titleBadge: true,
         suppressBuiltinDuplicates: true
       }
@@ -38,6 +38,9 @@
     badgePrefix: '',
     baseTitle: document.title || 'Antigravity',
     activeNotifications: new Map(), // tag -> { notif, timer, conversationId }
+    activeAudio: null,
+    lastSoundAt: 0,
+    lastSoundFile: '',
     lastApprovalVisible: false,
     scanTimer: null,
     disposed: false
@@ -49,22 +52,46 @@
     error: '/antigravityActionRequired.mp3',
     reply_finished: '/antigravityCascadeDone.mp3'
   };
+  const BUILTIN_AGENT_SOUND_RE = /(?:^|\/)antigravity(?:CascadeDone|ActionRequired)\.mp3(?:$|\?)/i;
+  const SOUND_COOLDOWN_MS = 2000;
   const soundBlobCache = new Map(); // url -> Blob
+  const rawFetch =
+    typeof window.__agyNotifyOrigFetch === 'function'
+      ? window.__agyNotifyOrigFetch
+      : typeof window.fetch === 'function'
+        ? window.fetch.bind(window)
+        : typeof fetch === 'function'
+          ? fetch
+          : null;
 
   function resolveSoundFile(category) {
     return SOUND_FILES[category] || SOUND_FILES.reply_finished;
   }
 
+  function stopActiveAudio() {
+    if (!state.activeAudio) return;
+    try {
+      state.activeAudio.pause?.();
+      state.activeAudio.currentTime = 0;
+    } catch {}
+    state.activeAudio = null;
+  }
+
   async function playAntigravitySound(category) {
-    if (typeof Audio !== 'function' || typeof fetch !== 'function') {
+    if (typeof Audio !== 'function' || !rawFetch) {
       return { played: false, soundFile: '' };
     }
     const soundFile = resolveSoundFile(category);
+    const now = Date.now();
+    if (state.lastSoundFile === soundFile && now - state.lastSoundAt < SOUND_COOLDOWN_MS) {
+      return { played: true, soundFile, throttled: true };
+    }
     let objectUrl = '';
+    let audio = null;
     try {
       let blob = soundBlobCache.get(soundFile);
       if (!blob) {
-        const res = await fetch(soundFile);
+        const res = await rawFetch(soundFile);
         if (!res || !res.ok) return { played: false, soundFile };
         blob = await res.blob();
         soundBlobCache.set(soundFile, blob);
@@ -74,9 +101,16 @@
         objectUrl = URL.createObjectURL(blob);
         src = objectUrl;
       }
-      const audio = new Audio(src);
+      stopActiveAudio();
+      audio = new Audio(src);
       audio.volume = 1;
+      state.activeAudio = audio;
+      state.lastSoundAt = Date.now();
+      state.lastSoundFile = soundFile;
       const revoke = () => {
+        if (state.activeAudio === audio) {
+          state.activeAudio = null;
+        }
         if (objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
           try {
             URL.revokeObjectURL(objectUrl);
@@ -91,6 +125,10 @@
       await audio.play();
       return { played: true, soundFile };
     } catch {
+      if (state.activeAudio === audio) {
+        state.activeAudio = null;
+      }
+      state.lastSoundAt = 0;
       if (objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
         try {
           URL.revokeObjectURL(objectUrl);
@@ -164,9 +202,9 @@
         // Fall through to HTTP fetch
       }
     }
-    if (!state.bridgeUrl || !state.bridgeToken) return;
+    if (!state.bridgeUrl || !state.bridgeToken || !rawFetch) return;
     try {
-      void fetch(`${state.bridgeUrl}${route}`, {
+      void rawFetch(`${state.bridgeUrl}${route}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -215,7 +253,7 @@
       window.focus();
       if (!conversationId) return false;
       const safeId = escapeSelectorVal(conversationId);
-      const selector = `[data-conversation-id="${safeId}"], button[data-conversation-id="${safeId}"], a[href*="${safeId}"], [data-id="${safeId}"]`;
+      const selector = `[data-conversation-id="${safeId}"], button[data-conversation-id="${safeId}"], a[href*="/c/${safeId}"], a[href*="${safeId}"], [data-id="${safeId}"]`;
       const el = document.querySelector(selector);
       if (el && typeof el.click === 'function') {
         el.click();
@@ -232,11 +270,13 @@
       title = 'Antigravity',
       body = '',
       silent = false,
+      skipPopup = false,
+      preferWebNotification = false,
       category = 'reply_finished',
       tag = `an_${Date.now()}`,
       conversationId = '',
       autoDismissMode = 'both',
-      autoDismissSeconds = 8,
+      autoDismissSeconds = 10,
       titlePrefix = ''
     } = payload;
 
@@ -257,9 +297,42 @@
       }
     }
 
+    if (skipPopup) {
+      return {
+        ok: true,
+        transport: 'builtin_deferred',
+        sound: soundOutcome,
+        soundFile
+      };
+    }
+
+    // Prefer Antigravity's built-in Electron Notification bridge so popups match native style & click-to-jump
+    const nativeApi = window.nativeNotifications;
+    const rawSend = nativeApi?.__agyNotifyOrigSend || nativeApi?.send;
+    if (!preferWebNotification && typeof rawSend === 'function') {
+      try {
+        await rawSend.call(nativeApi, {
+          title,
+          body,
+          silent: effectiveSilent,
+          payload: conversationId
+            ? { cascadeId: conversationId, conversationId, source: 'agy-notify' }
+            : { source: 'agy-notify' }
+        });
+        return {
+          ok: true,
+          transport: 'electron_native',
+          sound: soundOutcome,
+          soundFile
+        };
+      } catch {
+        // Fall through to Web Notification API
+      }
+    }
+
     const useTimed = autoDismissMode === 'timed' || autoDismissMode === 'both';
 
-    // Prefer Web Notification API so we get .close() + tag replacement + click routing
+    // Fallback to Web Notification API when native bridge is unavailable
     if (typeof Notification === 'function') {
       try {
         if (Notification.permission === 'default') {
@@ -320,61 +393,84 @@
           };
         }
       } catch {
-        // Fall through to nativeNotifications
-      }
-    }
-
-    // Fallback to Antigravity's built-in Electron Notification bridge
-    const nativeApi = window.nativeNotifications;
-    const rawSend = nativeApi?.__agyNotifyOrigSend || nativeApi?.send;
-    if (typeof rawSend === 'function') {
-      try {
-        await rawSend.call(nativeApi, {
-          title,
-          body,
-          silent: effectiveSilent,
-          payload: conversationId ? { conversationId, source: 'agy-notify' } : { source: 'agy-notify' }
-        });
-        return {
-          ok: true,
-          transport: 'electron_native',
-          sound: soundOutcome,
-          soundFile
-        };
-      } catch (err) {
-        return { ok: false, error: err?.message || String(err) };
+        // Ignore Web Notification failure
       }
     }
 
     return { ok: false, error: 'no_renderer_notification_api' };
   }
 
-  // Wrap window.nativeNotifications.send to prevent double chime/toast with built-in completion alerts
+  // Suppress Antigravity's built-in duplicate chimes/toasts when agy-notify handles local notifications
   function installDuplicateGuard() {
     const api = window.nativeNotifications;
-    if (!api || typeof api.send !== 'function' || api.__agyNotifyWrapped) return;
-    const origSend = api.send.bind(api);
-    api.__agyNotifyOrigSend = origSend;
-    api.__agyNotifyWrapped = true;
-    api.send = function patchedNativeSend(options, ...rest) {
-      const suppress =
-        Boolean(state.config.enabled) &&
-        Boolean(state.config.local?.enabled) &&
-        Boolean(state.config.local?.suppressBuiltinDuplicates) &&
-        options?.payload?.source !== 'agy-notify';
-      if (suppress) {
-        return Promise.resolve();
+    if (api && typeof api.send === 'function' && !api.__agyNotifyWrapped && !Object.isFrozen(api)) {
+      try {
+        const origSend = api.send.bind(api);
+        api.__agyNotifyOrigSend = origSend;
+        api.__agyNotifyWrapped = true;
+        api.send = function patchedNativeSend(options, ...rest) {
+          const suppress =
+            Boolean(state.config.enabled) &&
+            Boolean(state.config.local?.enabled) &&
+            Boolean(state.config.local?.suppressBuiltinDuplicates) &&
+            options?.payload?.source !== 'agy-notify';
+          if (suppress) {
+            return Promise.resolve();
+          }
+          return origSend(options, ...rest);
+        };
+      } catch {
+        // Ignore frozen Electron contextBridge object
       }
-      return origSend(options, ...rest);
-    };
+    }
+
+    if (typeof window.fetch === 'function' && !window.__agyNotifyFetchWrapped) {
+      const origFetch = window.fetch.bind(window);
+      window.__agyNotifyOrigFetch = origFetch;
+      window.__agyNotifyFetchWrapped = true;
+      window.fetch = function patchedFetch(input, init) {
+        try {
+          const urlStr =
+            typeof input === 'string'
+              ? input
+              : input && typeof input.url === 'string'
+                ? input.url
+                : String(input || '');
+          const shouldSuppress =
+            BUILTIN_AGENT_SOUND_RE.test(urlStr) &&
+            Boolean(state.config.enabled) &&
+            Boolean(state.config.local?.enabled) &&
+            Boolean(state.config.local?.suppressBuiltinDuplicates);
+          if (shouldSuppress) {
+            const res =
+              typeof Response === 'function'
+                ? new Response(null, { status: 409 })
+                : { ok: false, status: 409 };
+            return Promise.resolve(res);
+          }
+        } catch {
+          // Fall through to original fetch on unexpected input
+        }
+        return origFetch(input, init);
+      };
+    }
   }
 
   function restoreDuplicateGuard() {
     const api = window.nativeNotifications;
     if (api && api.__agyNotifyWrapped && api.__agyNotifyOrigSend) {
-      api.send = api.__agyNotifyOrigSend;
-      delete api.__agyNotifyWrapped;
-      delete api.__agyNotifyOrigSend;
+      try {
+        api.send = api.__agyNotifyOrigSend;
+        delete api.__agyNotifyWrapped;
+        delete api.__agyNotifyOrigSend;
+      } catch {
+        // Ignore frozen object
+      }
+    }
+    if (window.__agyNotifyFetchWrapped && typeof window.__agyNotifyOrigFetch === 'function') {
+      window.fetch = window.__agyNotifyOrigFetch;
+      delete window.__agyNotifyFetchWrapped;
+      delete window.__agyNotifyOrigFetch;
     }
   }
 
@@ -383,6 +479,11 @@
   const CONTEXTUAL_APPROVAL_RE = /^(Allow|Run|Proceed|Accept|Confirm|允许|执行|继续)$/i;
   const REJECT_SIBLING_RE =
     /^(Reject|Deny|Decline|Cancel|Don't Allow|Do Not Allow|Dismiss|拒绝|不允许|取消)$/i;
+  const ALLOW_ONCE_PRIORITY_RE =
+    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|允许一次|允许本次|本次对话允许|允许执行|同意执行)$/i;
+  const ALLOW_ONCE_RE =
+    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|Allow|Run|Approve|Permit|Proceed|Accept|允许一次|允许本次|本次对话允许|允许执行|同意执行|批准|允许|执行|继续)$/i;
+  const DISALLOWED_ALLOW_RE = /always\s+allow|总是允许|workspace/i;
 
   function isElementVisible(el) {
     if (!el) return false;
@@ -428,6 +529,111 @@
       return text.length > 120 ? text.slice(0, 119) + '…' : text;
     }
     return '';
+  }
+
+  function collectApprovalCards() {
+    const cards = [];
+    const seenContainers = new Set();
+    const buttons = document.querySelectorAll('button, [role="button"]');
+    for (const btn of buttons) {
+      if (!isElementVisible(btn)) continue;
+      const txt = (btn.textContent || '').trim();
+      if (!txt || txt.length > 48) continue;
+      let container = null;
+      if (STRONG_APPROVAL_RE.test(txt)) {
+        container = findApprovalContainer(btn) || btn.parentElement || document;
+      } else if (CONTEXTUAL_APPROVAL_RE.test(txt)) {
+        container = findApprovalContainer(btn);
+      }
+      if (container && !seenContainers.has(container)) {
+        seenContainers.add(container);
+        cards.push({
+          container,
+          summary: extractApprovalSummary(btn, container, txt)
+        });
+      }
+    }
+    return cards;
+  }
+
+  function pickButtonInScope(scope, re, disallowRe = null) {
+    const list =
+      scope && typeof scope.querySelectorAll === 'function'
+        ? scope.querySelectorAll('button, [role="button"]')
+        : [];
+    for (const btn of list) {
+      if (!isElementVisible(btn)) continue;
+      const txt = (btn.textContent || '').trim();
+      if (!txt || txt.length > 48) continue;
+      if (disallowRe && disallowRe.test(txt)) continue;
+      if (re.test(txt)) return { btn, txt };
+    }
+    return null;
+  }
+
+  function clickApprovalAction({ decision = 'allow_once', expectedSummary = '' } = {}) {
+    try {
+      const cards = collectApprovalCards();
+      if (cards.length === 0) {
+        return { ok: false, reason: 'approval_button_not_found' };
+      }
+      let targetCard = cards[0];
+      const needle = String(expectedSummary || '').trim().slice(0, 40);
+      if (needle) {
+        const matched = cards.find((c) => c.summary && c.summary.includes(needle));
+        if (matched) targetCard = matched;
+      }
+
+      let match = null;
+      if (decision === 'reject') {
+        match = pickButtonInScope(targetCard.container, REJECT_SIBLING_RE);
+      } else {
+        match =
+          pickButtonInScope(targetCard.container, ALLOW_ONCE_PRIORITY_RE, DISALLOWED_ALLOW_RE) ||
+          pickButtonInScope(targetCard.container, ALLOW_ONCE_RE, DISALLOWED_ALLOW_RE);
+      }
+
+      if (match && typeof match.btn.click === 'function') {
+        match.btn.click();
+        state.lastApprovalVisible = false;
+        return { ok: true, clickedText: match.txt };
+      }
+      return { ok: false, reason: 'approval_button_not_found' };
+    } catch (err) {
+      return { ok: false, reason: err?.message || 'click_failed' };
+    }
+  }
+
+  function focusChatInput() {
+    try {
+      window.focus();
+      const candidates = document.querySelectorAll(
+        '[aria-label="Message input"][contenteditable="true"], [contenteditable="true"][role="combobox"], textarea[aria-label*="Message" i], textarea'
+      );
+      for (const el of candidates) {
+        if (!isElementVisible(el)) continue;
+        if (typeof el.focus === 'function') el.focus();
+        try {
+          if (
+            typeof window.getSelection === 'function' &&
+            typeof document.createRange === 'function' &&
+            el.tagName !== 'TEXTAREA' &&
+            el.tagName !== 'INPUT'
+          ) {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            const sel = window.getSelection();
+            sel?.removeAllRanges?.();
+            sel?.addRange?.(range);
+          }
+        } catch {}
+        return { ok: true, tag: el.tagName || 'DIV' };
+      }
+      return { ok: false, reason: 'chat_input_not_found' };
+    } catch (err) {
+      return { ok: false, reason: err?.message || 'focus_input_failed' };
+    }
   }
 
   // Detect live approval prompt cards in the Antigravity UI (edge-triggered 0 -> 1)
@@ -521,7 +727,7 @@
   installDuplicateGuard();
 
   window.__agyNotifyProbe = {
-    version: '1.2.0',
+    version: '1.5.0',
     configure({ bridgeUrl, bridgeToken, config }) {
       if (bridgeUrl) state.bridgeUrl = bridgeUrl;
       if (bridgeToken) state.bridgeToken = bridgeToken;
@@ -532,6 +738,8 @@
     showNotification,
     dismissNotifications,
     focusConversation,
+    clickApprovalAction,
+    focusChatInput,
     setTitleBadge(prefix) {
       state.badgePrefix = String(prefix || '');
       applyTitleBadge();
@@ -542,6 +750,7 @@
   window.__agyNotifyProbeCleanup = () => {
     state.disposed = true;
     if (state.scanTimer) clearTimeout(state.scanTimer);
+    stopActiveAudio();
     window.removeEventListener('focus', onFocus);
     document.removeEventListener('visibilitychange', onVisibility);
     titleObserver?.disconnect();

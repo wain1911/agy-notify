@@ -37,7 +37,11 @@ const MESSAGES = {
     testLocalBody: '这是一条本地测试提醒，使用 Antigravity 默认通知音效。',
     testExternalTitle: '测试转发 · Antigravity Notify Me',
     testExternalBody: '如果你看到这条消息，说明外部通知通道配置成功。',
-    noExternalEnabled: '未启用任何外部通知通道，请先开启 Discord / Bark / Gotify / Webhook 并填写配置。'
+    noExternalEnabled: '未启用任何外部通知通道，请先开启 Discord / Bark / Gotify / Webhook 并填写配置。',
+    actionAllowOnce: '允许一次',
+    actionReject: '拒绝',
+    actionSend: '发送',
+    replyPlaceholder: '输入回复发送给 Agent...'
   },
   en: {
     defaultConvTitle: 'Antigravity Chat',
@@ -63,7 +67,11 @@ const MESSAGES = {
     testLocalBody: 'This is a local test notification using the Antigravity default sound.',
     testExternalTitle: 'Test Forward · Antigravity Notify Me',
     testExternalBody: 'External notification forwarding is working properly.',
-    noExternalEnabled: 'No external channel is enabled. Enable Discord, Bark, Gotify, or Webhook first.'
+    noExternalEnabled: 'No external channel is enabled. Enable Discord, Bark, Gotify, or Webhook first.',
+    actionAllowOnce: 'Allow Once',
+    actionReject: 'Reject',
+    actionSend: 'Send',
+    replyPlaceholder: 'Reply to Agent...'
   }
 };
 

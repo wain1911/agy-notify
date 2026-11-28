@@ -15,10 +15,14 @@ function createProbeHarness({
   Notification = undefined,
   Audio = undefined,
   URL = undefined,
-  fetchImpl = undefined
+  fetchImpl = undefined,
+  freezeNativeNotifications = false,
+  nativeSendImpl = undefined,
+  omitNativeSend = false
 } = {}) {
   const bridgeCalls = [];
   const fetchCalls = [];
+  const nativeCalls = [];
   const windowListeners = new Map();
   const docListeners = new Map();
   let observerCallback = null;
@@ -56,10 +60,27 @@ function createProbeHarness({
     }
   };
 
+  const fetchFn = async (...args) => {
+    fetchCalls.push(args);
+    if (fetchImpl) return fetchImpl(...args);
+    return { ok: true, blob: async () => ({ size: 100 }) };
+  };
+
+  const nativeNotifications = omitNativeSend
+    ? {}
+    : {
+        send: async (opts) => {
+          nativeCalls.push(opts);
+          if (nativeSendImpl) return nativeSendImpl(opts);
+        }
+      };
+  if (freezeNativeNotifications) {
+    Object.freeze(nativeNotifications);
+  }
+
   const window = {
-    nativeNotifications: {
-      send: async () => {}
-    },
+    nativeNotifications,
+    fetch: fetchFn,
     __agyNotifyBridgeSend: (payload) => {
       bridgeCalls.push(JSON.parse(payload));
     },
@@ -87,11 +108,8 @@ function createProbeHarness({
     ...(Notification ? { Notification } : {}),
     ...(Audio ? { Audio } : {}),
     ...(URL ? { URL } : {}),
-    fetch: async (...args) => {
-      fetchCalls.push(args);
-      if (fetchImpl) return fetchImpl(...args);
-      return { ok: true, blob: async () => ({ size: 100 }) };
-    },
+    ...(typeof Response === 'function' ? { Response } : {}),
+    fetch: fetchFn,
     setTimeout: (fn) => {
       timers.push(fn);
       return timers.length;
@@ -110,7 +128,7 @@ function createProbeHarness({
         enabled: true,
         dismissOnFocus: true,
         autoDismissMode: 'both',
-        autoDismissSeconds: 8,
+        autoDismissSeconds: 10,
         titleBadge: true,
         suppressBuiltinDuplicates: true
       }
@@ -119,8 +137,10 @@ function createProbeHarness({
 
   return {
     window,
+    document,
     bridgeCalls,
     fetchCalls,
+    nativeCalls,
     setButtons(next) {
       currentButtons = next;
     },
@@ -264,13 +284,16 @@ test('renderer-probe plays Antigravity MP3 and mutes OS Notification for reply_f
     title: 'Test',
     body: 'Done',
     silent: false,
+    conversationId: 'conv-1',
     category: 'reply_finished'
   });
   assert.equal(r1.ok, true);
-  assert.equal(r1.transport, 'web_notification');
+  assert.equal(r1.transport, 'electron_native');
   assert.equal(r1.sound, 'antigravity_audio');
   assert.equal(r1.soundFile, '/antigravityCascadeDone.mp3');
-  assert.equal(createdNotifs[0].opts.silent, true);
+  assert.equal(harness.nativeCalls[0].silent, true);
+  assert.equal(harness.nativeCalls[0].payload.cascadeId, 'conv-1');
+  assert.equal(createdNotifs.length, 0);
   assert.equal(harness.fetchCalls[0][0], '/antigravityCascadeDone.mp3');
   assert.equal(playedAudio.length, 1);
   assert.equal(revokedUrls.length, 1);
@@ -282,9 +305,10 @@ test('renderer-probe plays Antigravity MP3 and mutes OS Notification for reply_f
     category: 'needs_you'
   });
   assert.equal(r2.ok, true);
+  assert.equal(r2.transport, 'electron_native');
   assert.equal(r2.sound, 'antigravity_audio');
   assert.equal(r2.soundFile, '/antigravityActionRequired.mp3');
-  assert.equal(createdNotifs[1].opts.silent, true);
+  assert.equal(harness.nativeCalls[1].silent, true);
   assert.equal(harness.fetchCalls[1][0], '/antigravityActionRequired.mp3');
 
   const r3 = await harness.window.__agyNotifyProbe.showNotification({
@@ -294,21 +318,17 @@ test('renderer-probe plays Antigravity MP3 and mutes OS Notification for reply_f
     category: 'reply_finished'
   });
   assert.equal(r3.ok, true);
+  assert.equal(r3.transport, 'electron_native');
   assert.equal(r3.sound, 'muted');
-  assert.equal(createdNotifs[2].opts.silent, true);
+  assert.equal(harness.nativeCalls[2].silent, true);
   assert.equal(playedAudio.length, 2);
 
   harness.window.__agyNotifyProbeCleanup();
 });
 
 test('renderer-probe falls back to OS sound when Antigravity audio playback fails', async () => {
-  const createdNotifs = [];
-
   class MockNotification {
     static permission = 'granted';
-    constructor(title, opts) {
-      createdNotifs.push({ title, opts });
-    }
     close() {}
   }
 
@@ -334,8 +354,221 @@ test('renderer-probe falls back to OS sound when Antigravity audio playback fail
     category: 'reply_finished'
   });
   assert.equal(res.ok, true);
+  assert.equal(res.transport, 'electron_native');
   assert.equal(res.sound, 'os_default');
-  assert.equal(createdNotifs[0].opts.silent, false);
+  assert.equal(harness.nativeCalls[0].silent, false);
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe suppresses Antigravity built-in duplicate fetch sounds and enforces 2s cooldown', async () => {
+  const playedAudio = [];
+
+  class MockAudio {
+    constructor(src) {
+      this.src = src;
+      this.volume = 1;
+      this.listeners = {};
+    }
+    addEventListener(ev, fn) {
+      this.listeners[ev] = fn;
+    }
+    pause() {}
+    async play() {
+      playedAudio.push(this.src);
+    }
+  }
+
+  const harness = createProbeHarness({
+    Audio: MockAudio,
+    URL: {
+      createObjectURL: (blob) => `blob:mock-${blob.tag}`,
+      revokeObjectURL: () => {}
+    },
+    fetchImpl: async (url) => ({
+      ok: true,
+      blob: async () => ({ tag: url })
+    }),
+    freezeNativeNotifications: true
+  });
+
+  // Built-in Antigravity chime fetches are suppressed when suppressBuiltinDuplicates is true
+  const blockedDone = await harness.window.fetch('/antigravityCascadeDone.mp3');
+  const blockedReq = await harness.window.fetch('https://127.0.0.1:63724/antigravityActionRequired.mp3');
+  assert.equal(blockedDone.ok, false);
+  assert.equal(blockedDone.status, 409);
+  assert.equal(blockedReq.ok, false);
+  assert.equal(blockedReq.status, 409);
+  assert.equal(harness.fetchCalls.length, 0);
+
+  // Unrelated audio requests (e.g., voice previews) pass through
+  const voiceRes = await harness.window.fetch('/voices/preview.mp3');
+  assert.equal(voiceRes.ok, true);
+  assert.equal(harness.fetchCalls.length, 1);
+
+  // Our own showNotification still plays via origFetch and deduplicates identical sound within 2000ms
+  const s1 = await harness.window.__agyNotifyProbe.showNotification({
+    title: 'Done 1',
+    body: 'First',
+    silent: false,
+    category: 'reply_finished'
+  });
+  const s2 = await harness.window.__agyNotifyProbe.showNotification({
+    title: 'Done 2',
+    body: 'Second',
+    silent: false,
+    category: 'reply_finished'
+  });
+  assert.equal(s1.sound, 'antigravity_audio');
+  assert.equal(s2.sound, 'antigravity_audio');
+  assert.equal(playedAudio.length, 1);
+  assert.equal(harness.nativeCalls[0].silent, true);
+  assert.equal(harness.nativeCalls[1].silent, true);
+
+  // When suppressBuiltinDuplicates is disabled, built-in fetch passes through
+  harness.window.__agyNotifyProbe.configure({
+    config: {
+      enabled: true,
+      local: { enabled: true, suppressBuiltinDuplicates: false }
+    }
+  });
+  const allowedDone = await harness.window.fetch('/antigravityCascadeDone.mp3');
+  assert.equal(allowedDone.ok, true);
+
+  harness.window.__agyNotifyProbeCleanup();
+  assert.equal(Boolean(harness.window.__agyNotifyFetchWrapped), false);
+});
+
+test('renderer-probe defers popup cleanly on skipPopup and falls back to Web Notification when requested', async () => {
+  const createdNotifs = [];
+  const playedAudio = [];
+
+  class MockNotification {
+    static permission = 'granted';
+    constructor(title, opts) {
+      createdNotifs.push({ title, opts });
+    }
+    close() {}
+  }
+
+  class MockAudio {
+    constructor(src) {
+      this.src = src;
+    }
+    addEventListener() {}
+    async play() {
+      playedAudio.push(this.src);
+    }
+  }
+
+  const harness = createProbeHarness({
+    Notification: MockNotification,
+    Audio: MockAudio,
+    URL: {
+      createObjectURL: (blob) => `blob:${blob.tag}`,
+      revokeObjectURL: () => {}
+    },
+    fetchImpl: async (url) => ({
+      ok: true,
+      blob: async () => ({ tag: url })
+    })
+  });
+
+  const deferred = await harness.window.__agyNotifyProbe.showNotification({
+    title: 'Done',
+    body: 'Deferred',
+    silent: false,
+    skipPopup: true,
+    titlePrefix: '完成·',
+    category: 'reply_finished'
+  });
+  assert.equal(deferred.ok, true);
+  assert.equal(deferred.transport, 'builtin_deferred');
+  assert.equal(deferred.sound, 'antigravity_audio');
+  assert.equal(harness.nativeCalls.length, 0);
+  assert.equal(createdNotifs.length, 0);
+  assert.equal(playedAudio.length, 1);
+  assert.equal(harness.document.title.startsWith('完成·'), true);
+
+  const webFallback = await harness.window.__agyNotifyProbe.showNotification({
+    title: 'Web',
+    body: 'Fallback',
+    silent: true,
+    preferWebNotification: true,
+    category: 'error'
+  });
+  assert.equal(webFallback.ok, true);
+  assert.equal(webFallback.transport, 'web_notification');
+  assert.equal(createdNotifs.length, 1);
+  assert.equal(harness.nativeCalls.length, 0);
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe clickApprovalAction clicks Allow Once (not Always Allow) or Reject and focusChatInput focuses input', () => {
+  const clicked = [];
+  let inputFocused = false;
+
+  const card = { parentElement: null, querySelectorAll: () => [] };
+  const alwaysBtn = {
+    textContent: 'Always Allow',
+    offsetParent: {},
+    parentElement: card,
+    getBoundingClientRect: () => ({ width: 100, height: 28 }),
+    click: () => clicked.push('Always Allow')
+  };
+  const allowOnceBtn = {
+    textContent: 'Allow Once',
+    offsetParent: {},
+    parentElement: card,
+    getBoundingClientRect: () => ({ width: 90, height: 28 }),
+    click: () => clicked.push('Allow Once')
+  };
+  const rejectBtn = {
+    textContent: 'Reject',
+    offsetParent: {},
+    parentElement: card,
+    getBoundingClientRect: () => ({ width: 70, height: 28 }),
+    click: () => clicked.push('Reject')
+  };
+  card.querySelectorAll = (sel) => {
+    if (sel.includes('code')) return [{ textContent: 'npm test' }];
+    return [alwaysBtn, allowOnceBtn, rejectBtn];
+  };
+
+  const chatInput = {
+    tagName: 'DIV',
+    isContentEditable: true,
+    offsetParent: {},
+    getBoundingClientRect: () => ({ width: 400, height: 40 }),
+    focus: () => {
+      inputFocused = true;
+    }
+  };
+
+  const harness = createProbeHarness({ buttons: [alwaysBtn, allowOnceBtn, rejectBtn] });
+  const origQSA = harness.document.querySelectorAll;
+  harness.document.querySelectorAll = (sel) => {
+    if (sel.includes('Message input')) return [chatInput];
+    return origQSA(sel);
+  };
+
+  const allowRes = harness.window.__agyNotifyProbe.clickApprovalAction({
+    decision: 'allow_once',
+    expectedSummary: 'npm test'
+  });
+  assert.equal(allowRes.ok, true);
+  assert.equal(allowRes.clickedText, 'Allow Once');
+  assert.deepEqual(clicked, ['Allow Once']);
+
+  const rejectRes = harness.window.__agyNotifyProbe.clickApprovalAction({ decision: 'reject' });
+  assert.equal(rejectRes.ok, true);
+  assert.equal(rejectRes.clickedText, 'Reject');
+  assert.deepEqual(clicked, ['Allow Once', 'Reject']);
+
+  const inputRes = harness.window.__agyNotifyProbe.focusChatInput();
+  assert.equal(inputRes.ok, true);
+  assert.equal(inputFocused, true);
 
   harness.window.__agyNotifyProbeCleanup();
 });

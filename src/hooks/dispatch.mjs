@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { loadBridgeState, loadConfig } from '../shared/config.mjs';
 import { resolveDataDir } from '../shared/paths.mjs';
 import { appendHistory } from '../shared/history.mjs';
+import { writeLog } from '../shared/logger.mjs';
 import { DedupeCache, evaluateNotification, truncateSummary } from '../core/engine.mjs';
 import { dispatchExternalNotifications } from '../core/external.mjs';
 import { getOsForegroundState, sendOsNotification } from '../notifiers/index.mjs';
@@ -304,8 +305,15 @@ async function main() {
       const payload = JSON.parse(raw);
       await processHook(hookType, payload);
     }
-  } catch {
-    // Fail open: never block Antigravity agent execution
+  } catch (err) {
+    // Fail open: never block Antigravity agent execution, but record error code
+    writeLog({
+      level: 'ERROR',
+      code: 'ERR_HOOK_DISPATCH',
+      component: 'hooks/dispatch',
+      message: err?.message || String(err),
+      details: { hookType, errCode: err?.code || '' }
+    });
   } finally {
     process.stdout.write(out + '\n');
   }

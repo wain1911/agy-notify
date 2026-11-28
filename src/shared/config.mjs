@@ -22,9 +22,10 @@ export const DEFAULT_CONFIG = {
   },
   local: {
     enabled: true,
+    interactiveToast: true,
     quietPolicy: 'mute_active_conversation',
     autoDismissMode: 'both',
-    autoDismissSeconds: 8,
+    autoDismissSeconds: 10,
     dismissOnFocus: true,
     titleBadge: true,
     suppressBuiltinDuplicates: true
@@ -117,6 +118,7 @@ export function normalizeConfig(raw) {
     },
     local: {
       enabled: asBool(loc.enabled, DEFAULT_CONFIG.local.enabled),
+      interactiveToast: asBool(loc.interactiveToast, DEFAULT_CONFIG.local.interactiveToast),
       quietPolicy: QUIET_POLICIES.includes(loc.quietPolicy)
         ? loc.quietPolicy
         : DEFAULT_CONFIG.local.quietPolicy,

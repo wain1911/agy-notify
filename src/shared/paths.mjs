@@ -40,6 +40,10 @@ export function resolveLogFilePath(dataDir) {
   return path.join(resolveDataDir(dataDir), 'daemon.log');
 }
 
+export function resolveEventLogPath(dataDir) {
+  return path.join(resolveDataDir(dataDir), 'events.log.jsonl');
+}
+
 export function resolveHistoryFilePath(dataDir) {
   return path.join(resolveDataDir(dataDir), 'history.jsonl');
 }

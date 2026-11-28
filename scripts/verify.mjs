@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadBridgeState } from '../src/shared/config.mjs';
-import { resolveDataDir, resolvePluginInstallDir } from '../src/shared/paths.mjs';
+import { resolveDataDir, resolveEventLogPath, resolvePluginInstallDir } from '../src/shared/paths.mjs';
 
 const skipCdp = process.argv.includes('--skip-cdp');
 const sendTestToast = process.argv.includes('--test-toast');
@@ -63,6 +63,7 @@ async function main() {
     ok: Boolean(missing.length === 0 && health?.ok),
     pluginDir,
     dataDir,
+    logFile: resolveEventLogPath(dataDir),
     bridgePort: bridge?.port || null,
     health,
     cdpNote:

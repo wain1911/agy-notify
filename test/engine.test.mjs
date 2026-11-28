@@ -6,6 +6,7 @@ import {
   evaluateNotification,
   isMutedByQuietPolicy,
   makeSafeToastTag,
+  shouldDeferLocalPopupToBuiltin,
   truncateSummary
 } from '../src/core/engine.mjs';
 
@@ -90,4 +91,62 @@ test('evaluateNotification handles dedupe, subagent filter, and split privacy', 
   });
   assert.equal(dup.shouldNotifyLocal, false);
   assert.equal(dup.reason, 'deduplicated');
+});
+
+test('shouldDeferLocalPopupToBuiltin avoids duplicate popups only when builtin toast covers event', () => {
+  const cfg = normalizeConfig({ local: { suppressBuiltinDuplicates: true } });
+  const cfgOff = normalizeConfig({ local: { suppressBuiltinDuplicates: false } });
+
+  const bgState = { cdpConnected: true, isFocused: false, visibilityState: 'hidden', activeConversationId: 'c1' };
+  const otherConvState = { cdpConnected: true, isFocused: true, visibilityState: 'visible', activeConversationId: 'c2' };
+  const sameConvState = { cdpConnected: true, isFocused: true, visibilityState: 'visible', activeConversationId: 'c1' };
+
+  assert.equal(
+    shouldDeferLocalPopupToBuiltin({
+      config: cfg,
+      event: { category: 'reply_finished', conversationId: 'c1' },
+      windowState: bgState
+    }),
+    true
+  );
+  assert.equal(
+    shouldDeferLocalPopupToBuiltin({
+      config: cfg,
+      event: { category: 'needs_you', conversationId: 'c1' },
+      windowState: otherConvState
+    }),
+    true
+  );
+  assert.equal(
+    shouldDeferLocalPopupToBuiltin({
+      config: cfg,
+      event: { category: 'reply_finished', conversationId: 'c1' },
+      windowState: sameConvState
+    }),
+    false
+  );
+  assert.equal(
+    shouldDeferLocalPopupToBuiltin({
+      config: cfg,
+      event: { category: 'error', conversationId: 'c1' },
+      windowState: bgState
+    }),
+    false
+  );
+  assert.equal(
+    shouldDeferLocalPopupToBuiltin({
+      config: cfg,
+      event: { category: 'reply_finished', conversationId: 'c1' },
+      windowState: { ...bgState, cdpConnected: false }
+    }),
+    false
+  );
+  assert.equal(
+    shouldDeferLocalPopupToBuiltin({
+      config: cfgOff,
+      event: { category: 'reply_finished', conversationId: 'c1' },
+      windowState: bgState
+    }),
+    false
+  );
 });

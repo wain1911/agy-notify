@@ -11,8 +11,9 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadBridgeState, loadConfig, saveConfig } from '../shared/config.mjs';
 import { clearHistory, readHistory } from '../shared/history.mjs';
+import { readLogs } from '../shared/logger.mjs';
 import { resolveLang, t } from '../shared/i18n.mjs';
-import { resolveDataDir } from '../shared/paths.mjs';
+import { resolveDataDir, resolveEventLogPath } from '../shared/paths.mjs';
 import { testExternalChannels } from '../core/external.mjs';
 import { dismissOsNotifications, sendOsNotification } from '../notifiers/index.mjs';
 
@@ -68,7 +69,8 @@ async function buildStateSnapshot() {
   const config = loadConfig(DATA_DIR);
   const bridgeStatus = await getLiveBridgeStatus();
   const history = readHistory(30, DATA_DIR);
-  return { config, bridgeStatus, history };
+  const logs = readLogs(50, DATA_DIR);
+  return { config, bridgeStatus, history, logs, logPath: resolveEventLogPath(DATA_DIR) };
 }
 
 export function createNotifyMcpServer() {

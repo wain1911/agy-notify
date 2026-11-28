@@ -137,6 +137,27 @@ export function isMutedByQuietPolicy(quietPolicy, event, windowState = {}) {
 }
 
 /**
+ * Determine whether Antigravity's built-in desktop notification already pops a toast
+ * for this event (background or non-active conversation for reply_finished / needs_you),
+ * so agy-notify should defer the popup to avoid two desktop toasts while still playing
+ * the single Antigravity chime, updating the title badge, and dispatching external webhooks.
+ */
+export function shouldDeferLocalPopupToBuiltin({ config, event, windowState = {} }) {
+  if (!config?.local?.suppressBuiltinDuplicates) return false;
+  if (!windowState?.cdpConnected) return false;
+  if (event?.category !== 'reply_finished' && event?.category !== 'needs_you') return false;
+
+  const isFocused = Boolean(windowState.isFocused) && windowState.visibilityState !== 'hidden';
+  const sameConversationInView =
+    isFocused &&
+    (!windowState.activeConversationId ||
+      !event.conversationId ||
+      windowState.activeConversationId === event.conversationId);
+
+  return !sameConversationInView;
+}
+
+/**
  * Evaluate whether an event should trigger local and/or external notifications
  * and produce formatted localized payloads.
  */

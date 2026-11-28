@@ -4,6 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
 
@@ -32,6 +33,37 @@ async function build() {
   // 1. Copy runtime source modules (pure Node.js >= 22, zero external deps)
   for (const sub of ['shared', 'core', 'notifiers', 'daemon', 'hooks']) {
     copyDirRecursive(path.join(ROOT, 'src', sub), path.join(OUT_DIR, sub));
+  }
+
+  // 1b. On Windows, compile native WinRT interactive toast host executable
+  if (process.platform === 'win32') {
+    const winRoot = process.env.WINDIR || 'C:\\Windows';
+    const cscPath = path.join(winRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    const srcCs = path.join(ROOT, 'src', 'notifiers', 'win32-toast-host.cs');
+    const dstExe = path.join(OUT_DIR, 'notifiers', 'win32-toast-host.exe');
+    if (fs.existsSync(cscPath) && fs.existsSync(srcCs)) {
+      const cscRes = spawnSync(
+        cscPath,
+        [
+          '/nologo',
+          '/target:exe',
+          '/optimize+',
+          `/out:${dstExe}`,
+          `/r:${path.join(winRoot, 'System32', 'WinMetadata', 'Windows.UI.winmd')}`,
+          `/r:${path.join(winRoot, 'System32', 'WinMetadata', 'Windows.Data.winmd')}`,
+          `/r:${path.join(winRoot, 'System32', 'WinMetadata', 'Windows.Foundation.winmd')}`,
+          `/r:${path.join(winRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'System.Runtime.dll')}`,
+          `/r:${path.join(winRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'System.Runtime.InteropServices.WindowsRuntime.dll')}`,
+          `/r:${path.join(winRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'System.Runtime.WindowsRuntime.dll')}`,
+          `/r:${path.join(winRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'System.Web.Extensions.dll')}`,
+          srcCs
+        ],
+        { encoding: 'utf8', windowsHide: true }
+      );
+      if (cscRes.status !== 0) {
+        throw new Error(`Failed to compile win32-toast-host.cs:\n${cscRes.stdout}\n${cscRes.stderr}`);
+      }
+    }
   }
 
   // 2. Copy logo asset

@@ -26,6 +26,10 @@ test('normalizeConfig applies defaults and clamps invalid values', () => {
   assert.equal(cfg.external.bark.serverUrl, 'https://api.day.app');
   assert.equal(cfg.external.bark.deviceKey, 'abc');
   assert.equal(cfg.external.gotify.priority, 0);
+  assert.equal(DEFAULT_CONFIG.local.autoDismissSeconds, 10);
+  assert.equal(normalizeConfig({}).local.autoDismissSeconds, 10);
+  assert.equal(DEFAULT_CONFIG.local.interactiveToast, true);
+  assert.equal(normalizeConfig({ local: { interactiveToast: false } }).local.interactiveToast, false);
 });
 
 test('saveConfig and loadConfig persist atomically', () => {

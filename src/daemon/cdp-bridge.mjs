@@ -16,13 +16,17 @@ import {
   resolveBridgeFilePath,
   resolveChannelEndpoints,
   resolveDataDir,
-  resolveLogFilePath,
   resolvePidFilePath
 } from '../shared/paths.mjs';
 import { loadConfig, saveBridgeState } from '../shared/config.mjs';
 import { appendHistory } from '../shared/history.mjs';
+import { writeLog } from '../shared/logger.mjs';
 import { resolveLang, t } from '../shared/i18n.mjs';
-import { DedupeCache, evaluateNotification } from '../core/engine.mjs';
+import {
+  DedupeCache,
+  evaluateNotification,
+  shouldDeferLocalPopupToBuiltin
+} from '../core/engine.mjs';
 import { dispatchExternalNotifications, testExternalChannels } from '../core/external.mjs';
 import {
   dismissOsNotifications,
@@ -30,31 +34,21 @@ import {
   getOsForegroundState,
   sendOsNotification
 } from '../notifiers/index.mjs';
+import { buildWin32ToastXml } from '../notifiers/win32.mjs';
+import { createWin32ToastClient } from '../notifiers/win32-toast-client.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROBE_PATH = path.join(__dirname, 'renderer-probe.js');
-const MAX_LOG_BYTES = 512 * 1024;
 const SYNC_INTERVAL_MS = 3000;
 const RUN_ONCE = process.argv.includes('--once');
 
 const DATA_DIR = resolveDataDir();
 const PID_FILE = resolvePidFilePath(DATA_DIR);
-const LOG_FILE = resolveLogFilePath(DATA_DIR);
 const BRIDGE_FILE = resolveBridgeFilePath(DATA_DIR);
 
-function appendLog(level, message) {
-  const line = `[${new Date().toISOString()}] [${level}] ${message}\n`;
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > MAX_LOG_BYTES) {
-      const old = fs.readFileSync(LOG_FILE, 'utf8');
-      fs.writeFileSync(LOG_FILE, old.slice(-Math.floor(MAX_LOG_BYTES / 2)), 'utf8');
-    }
-    fs.appendFileSync(LOG_FILE, line, 'utf8');
-  } catch {
-    // Ignore log write failure
-  }
+function appendLog(level, message, { code = 'DAEMON', component = 'cdp-bridge', details = null } = {}) {
+  return writeLog({ level, code, component, message, details }, DATA_DIR);
 }
 
 function isDaemonPidAlive(pid) {
@@ -246,6 +240,10 @@ class CdpClient {
   }
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Create the core notification orchestration server (testable independently of CDP).
  */
@@ -253,6 +251,8 @@ export function createBridgeServer({
   dataDir = DATA_DIR,
   token = crypto.randomBytes(24).toString('hex'),
   getCdpSessions = () => [],
+  toastHost = null,
+  onLog = null,
   osNotifiers = {
     send: sendOsNotification,
     dismiss: dismissOsNotifications,
@@ -261,8 +261,33 @@ export function createBridgeServer({
   },
   fetchImpl = globalThis.fetch
 } = {}) {
+  const emitLog = typeof onLog === 'function' ? onLog : () => {};
   const dedupeCache = new DedupeCache(3000);
+  const pendingActions = new Map(); // nonce -> { conversationId, subtype, summary, expiresAt }
   let cachedConfig = loadConfig(dataDir);
+
+  function createActionNonce(meta = {}) {
+    const now = Date.now();
+    for (const [k, v] of pendingActions.entries()) {
+      if (v.expiresAt <= now) pendingActions.delete(k);
+    }
+    const nonce = crypto.randomBytes(12).toString('hex');
+    pendingActions.set(nonce, {
+      conversationId: String(meta.conversationId || ''),
+      subtype: String(meta.subtype || ''),
+      summary: String(meta.summary || ''),
+      expiresAt: now + 5 * 60 * 1000
+    });
+    return nonce;
+  }
+
+  function consumeActionNonce(nonce) {
+    if (!nonce) return null;
+    const entry = pendingActions.get(nonce);
+    pendingActions.delete(nonce);
+    if (!entry || entry.expiresAt <= Date.now()) return null;
+    return entry;
+  }
 
   function reloadConfig() {
     cachedConfig = loadConfig(dataDir);
@@ -302,6 +327,105 @@ export function createBridgeServer({
 
   async function dispatchLocalToTargets(payload) {
     const sessions = getCdpSessions();
+
+    if (payload.interactiveToast !== false && toastHost && toastHost.isAvailable()) {
+      let soundOutcome = payload.silent ? 'muted' : 'os_default';
+      let soundFile = '';
+      if (sessions.length > 0) {
+        const probeJson = JSON.stringify({ ...payload, skipPopup: true });
+        for (const s of sessions) {
+          try {
+            const probeRes = await s.client.evaluate(
+              `window.__agyNotifyProbe?.showNotification?.(${probeJson})`
+            );
+            if (probeRes?.ok) {
+              soundOutcome = probeRes.sound || soundOutcome;
+              soundFile = probeRes.soundFile || '';
+              break;
+            }
+          } catch {
+            // Try next CDP session
+          }
+        }
+      }
+
+      const lang = resolveLang(payload.lang || cachedConfig.language);
+      const nonce = createActionNonce({
+        conversationId: payload.conversationId,
+        subtype: payload.subtype,
+        summary: payload.summary
+      });
+      const encodedConv = encodeURIComponent(payload.conversationId || '');
+      const actions = [];
+      if (payload.subtype === 'approval' || payload.includeApprovalActions) {
+        actions.push(
+          {
+            label: t(lang, 'actionAllowOnce'),
+            arguments: `action=approve&decision=allow_once&conv=${encodedConv}&nonce=${nonce}`
+          },
+          {
+            label: t(lang, 'actionReject'),
+            arguments: `action=approve&decision=reject&conv=${encodedConv}&nonce=${nonce}`
+          }
+        );
+      }
+
+      const xml = buildWin32ToastXml({
+        title: payload.title,
+        body: payload.body,
+        silent: soundOutcome === 'antigravity_audio' ? true : Boolean(payload.silent),
+        launch: `action=focus&conv=${encodedConv}&nonce=${nonce}`,
+        input: {
+          id: 'reply',
+          placeholder: t(lang, 'replyPlaceholder'),
+          sendLabel: t(lang, 'actionSend'),
+          sendArguments: `action=reply&conv=${encodedConv}&nonce=${nonce}`
+        },
+        actions
+      });
+
+      const rawSec = Number(payload.autoDismissSeconds) || 0;
+      const expireSeconds = payload.autoDismissMode === 'on_focus' ? 0 : rawSec;
+
+      const toastRes = await toastHost.show({
+        tag: payload.tag,
+        group: 'agy-notify',
+        xml,
+        expireSeconds
+      });
+      if (toastRes?.ok) {
+        emitLog({
+          level: 'INFO',
+          code: 'TOAST_SHOWN',
+          component: 'cdp-bridge',
+          message: 'Interactive toast displayed',
+          details: {
+            tag: payload.tag,
+            aumid: toastRes.aumid || '',
+            expireSeconds,
+            sound: soundOutcome
+          }
+        });
+        return {
+          ok: true,
+          transport: 'win32_interactive',
+          sound: soundOutcome,
+          ...(soundFile ? { soundFile } : {})
+        };
+      }
+      emitLog({
+        level: 'ERROR',
+        code: 'ERR_TOAST_SHOW',
+        component: 'win32-toast-host',
+        message: toastRes?.error || 'Failed to display WinRT toast',
+        details: {
+          tag: payload.tag,
+          errorCode: toastRes?.errorCode || 'ERR_TOAST_SHOW',
+          error: toastRes?.error || ''
+        }
+      });
+    }
+
     const argJson = JSON.stringify(payload);
     for (const s of sessions) {
       try {
@@ -330,6 +454,15 @@ export function createBridgeServer({
           ? payload.autoDismissSeconds
           : 0
     });
+    if (!osRes?.ok) {
+      emitLog({
+        level: 'ERROR',
+        code: 'ERR_OS_NOTIFY',
+        component: 'os-notifier',
+        message: osRes?.error || 'OS fallback notification failed',
+        details: { tag: payload.tag, error: osRes?.error || '' }
+      });
+    }
     return { ok: Boolean(osRes?.ok), transport: 'os_fallback', error: osRes?.error || '' };
   }
 
@@ -345,11 +478,25 @@ export function createBridgeServer({
 
     let localResult = null;
     if (evaluation.shouldNotifyLocal) {
+      const useInteractive =
+        Boolean(cfg.local.interactiveToast) && Boolean(toastHost && toastHost.isAvailable());
+      const skipPopup = useInteractive
+        ? false
+        : shouldDeferLocalPopupToBuiltin({
+            config: cfg,
+            event: evaluation.event,
+            windowState
+          });
       localResult = await dispatchLocalToTargets({
         title: evaluation.formatted.localTitle,
         body: evaluation.formatted.localBody,
         silent: !cfg.sound.enabled,
+        interactiveToast: Boolean(cfg.local.interactiveToast),
+        skipPopup,
+        lang: evaluation.formatted.lang,
         category: evaluation.event.category,
+        subtype: evaluation.event.subtype,
+        summary: evaluation.event.summary,
         tag: evaluation.formatted.toastTag,
         conversationId: evaluation.event.conversationId,
         autoDismissMode: cfg.local.autoDismissMode,
@@ -366,9 +513,33 @@ export function createBridgeServer({
         evaluation.event,
         { fetchImpl }
       );
+      for (const r of externalResults) {
+        if (!r?.ok) {
+          emitLog({
+            level: 'ERROR',
+            code: 'ERR_EXTERNAL_SEND',
+            component: 'external',
+            message: r?.error || 'External webhook dispatch failed',
+            details: { channel: r?.channel || 'unknown', status: r?.status || 0, error: r?.error || '' }
+          });
+        }
+      }
     }
 
     if (evaluation.shouldNotifyLocal || evaluation.shouldNotifyExternal) {
+      emitLog({
+        level: 'INFO',
+        code: 'EVENT_DISPATCHED',
+        component: 'cdp-bridge',
+        message: `${evaluation.event.category}:${evaluation.event.subtype}`,
+        details: {
+          category: evaluation.event.category,
+          subtype: evaluation.event.subtype,
+          source: evaluation.event.source,
+          transport: localResult?.transport || '',
+          sound: localResult?.sound || ''
+        }
+      });
       appendHistory(
         {
           category: evaluation.event.category,
@@ -402,12 +573,21 @@ export function createBridgeServer({
         s.client.evaluate(`window.__agyNotifyProbe?.dismissNotifications?.(${arg})`)
       )
     );
-    await osNotifiers.dismiss(filter?.tag ? [filter.tag] : []);
+    const tags = filter?.tag ? [filter.tag] : [];
+    if (toastHost && toastHost.isAvailable()) {
+      await toastHost.dismiss({ tags, group: 'agy-notify' });
+    } else {
+      await osNotifiers.dismiss(tags);
+    }
     return { ok: true };
   }
 
   async function handleFocus(body = {}) {
-    await osNotifiers.focusWindow();
+    if (toastHost && toastHost.isAvailable()) {
+      await toastHost.focus();
+    } else {
+      await osNotifiers.focusWindow();
+    }
     if (body?.conversationId) {
       for (const s of getCdpSessions()) {
         await s.client
@@ -418,6 +598,186 @@ export function createBridgeServer({
       }
     }
     return { ok: true };
+  }
+
+  async function handleApproveAction({ decision = 'allow_once', conversationId = '', nonce = '' } = {}) {
+    const meta = consumeActionNonce(nonce);
+    if (!meta) {
+      emitLog({
+        level: 'WARN',
+        code: 'ERR_APPROVE_NONCE',
+        component: 'cdp-bridge',
+        message: 'Invalid or expired approval nonce',
+        details: { decision, conversationId }
+      });
+      return { ok: false, error: 'invalid_or_expired_nonce' };
+    }
+    const targetConv = conversationId || meta.conversationId || '';
+
+    for (const s of getCdpSessions()) {
+      try {
+        if (targetConv) {
+          const ws = await s.client
+            .evaluate('window.__agyNotifyProbe?.getWindowState?.()')
+            .catch(() => null);
+          if (ws?.activeConversationId !== targetConv) {
+            await s.client
+              .evaluate(
+                `window.__agyNotifyProbe?.focusConversation?.(${JSON.stringify(targetConv)})`
+              )
+              .catch(() => {});
+            await sleep(300);
+          }
+        }
+        const clickArg = JSON.stringify({
+          decision: decision === 'reject' ? 'reject' : 'allow_once',
+          expectedSummary: meta.summary || ''
+        });
+        const res = await s.client.evaluate(
+          `window.__agyNotifyProbe?.clickApprovalAction?.(${clickArg})`
+        );
+        if (res?.ok) {
+          emitLog({
+            level: 'INFO',
+            code: 'APPROVE_CLICKED',
+            component: 'cdp-bridge',
+            message: `Clicked ${res.clickedText || decision}`,
+            details: { decision, clickedText: res.clickedText || '', conversationId: targetConv }
+          });
+          await handleDismiss({});
+          return { ok: true, ...res };
+        }
+      } catch {
+        // Try next session
+      }
+    }
+    emitLog({
+      level: 'ERROR',
+      code: 'ERR_APPROVE_BTN_NOT_FOUND',
+      component: 'cdp-bridge',
+      message: 'Approval button not found in active renderer',
+      details: { decision, conversationId: targetConv }
+    });
+    return { ok: false, error: 'approval_button_not_found' };
+  }
+
+  async function handleReplyAction({ conversationId = '', text = '', nonce = '' } = {}) {
+    const meta = consumeActionNonce(nonce);
+    if (!meta) {
+      emitLog({
+        level: 'WARN',
+        code: 'ERR_REPLY_NONCE',
+        component: 'cdp-bridge',
+        message: 'Invalid or expired reply nonce',
+        details: { conversationId }
+      });
+      return { ok: false, error: 'invalid_or_expired_nonce' };
+    }
+    const targetConv = conversationId || meta.conversationId || '';
+    const replyText = String(text || '').trim();
+    if (!replyText) {
+      await handleFocus({ conversationId: targetConv });
+      await handleDismiss({});
+      return { ok: true, action: 'focused_empty_reply' };
+    }
+
+    for (const s of getCdpSessions()) {
+      try {
+        if (targetConv) {
+          const ws = await s.client
+            .evaluate('window.__agyNotifyProbe?.getWindowState?.()')
+            .catch(() => null);
+          if (ws?.activeConversationId !== targetConv) {
+            await s.client
+              .evaluate(
+                `window.__agyNotifyProbe?.focusConversation?.(${JSON.stringify(targetConv)})`
+              )
+              .catch(() => {});
+            await sleep(350);
+          }
+        }
+        const focused = await s.client.evaluate('window.__agyNotifyProbe?.focusChatInput?.()');
+        if (focused?.ok) {
+          await s.client.send('Input.insertText', { text: replyText });
+          await sleep(80);
+          await s.client.send('Input.dispatchKeyEvent', {
+            type: 'rawKeyDown',
+            key: 'Enter',
+            code: 'Enter',
+            windowsVirtualKeyCode: 13,
+            nativeVirtualKeyCode: 13
+          });
+          await s.client.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Enter',
+            code: 'Enter',
+            windowsVirtualKeyCode: 13,
+            nativeVirtualKeyCode: 13
+          });
+          emitLog({
+            level: 'INFO',
+            code: 'REPLY_SENT',
+            component: 'cdp-bridge',
+            message: 'Inline reply sent to chat input',
+            details: { conversationId: targetConv, length: replyText.length }
+          });
+          await handleDismiss({});
+          return { ok: true, action: 'replied' };
+        }
+      } catch {
+        // Try next session
+      }
+    }
+    emitLog({
+      level: 'ERROR',
+      code: 'ERR_REPLY_INPUT_NOT_FOUND',
+      component: 'cdp-bridge',
+      message: 'Chat input box not found in active renderer',
+      details: { conversationId: targetConv }
+    });
+    return { ok: false, error: 'chat_input_not_found' };
+  }
+
+  async function handleToastActivated({ tag = '', params, userInput = {} } = {}) {
+    const p =
+      params instanceof URLSearchParams ? params : new URLSearchParams(String(params || ''));
+    const action = p.get('action') || 'focus';
+    const conv = p.get('conv') || '';
+    const nonce = p.get('nonce') || '';
+
+    let res;
+    if (action === 'approve') {
+      res = await handleApproveAction({
+        decision: p.get('decision') || 'allow_once',
+        conversationId: conv,
+        nonce
+      });
+    } else if (action === 'reply') {
+      res = await handleReplyAction({
+        conversationId: conv,
+        text: userInput?.reply || '',
+        nonce
+      });
+    } else {
+      await handleFocus({ conversationId: conv });
+      await handleDismiss({ tag });
+      res = { ok: true, action: 'focus' };
+    }
+    emitLog({
+      level: res?.ok ? 'INFO' : 'WARN',
+      code: 'TOAST_ACTIVATED',
+      component: 'cdp-bridge',
+      message: `Toast activated: ${action}`,
+      details: {
+        action,
+        decision: p.get('decision') || '',
+        tag,
+        hasReply: Boolean(String(userInput?.reply || '').trim()),
+        ok: Boolean(res?.ok),
+        ...(res?.error ? { error: res.error } : {})
+      }
+    });
+    return res;
   }
 
   function isAllowedOrigin(origin) {
@@ -496,13 +856,19 @@ export function createBridgeServer({
       if (req.method === 'POST' && req.url === '/test-local') {
         const cfg = reloadConfig();
         const lang = resolveLang(cfg.language);
+        const ws = await queryWindowState();
+        const includeApprovalActions = Boolean(body?.includeApprovalActions ?? true);
         const result = await dispatchLocalToTargets({
           title: t(lang, 'testLocalTitle'),
           body: t(lang, 'testLocalBody'),
           silent: !cfg.sound.enabled,
+          interactiveToast: Boolean(cfg.local.interactiveToast),
+          skipPopup: false,
+          lang,
+          includeApprovalActions,
           category: typeof body?.category === 'string' && body.category ? body.category : 'reply_finished',
           tag: 'an_test_local',
-          conversationId: '',
+          conversationId: String(body?.conversationId || ws.activeConversationId || ''),
           autoDismissMode: 'timed',
           autoDismissSeconds: cfg.local.autoDismissSeconds,
           titlePrefix: ''
@@ -527,11 +893,28 @@ export function createBridgeServer({
       }
       return sendJson(404, { ok: false, error: 'Not found' });
     } catch (err) {
+      emitLog({
+        level: 'ERROR',
+        code: 'ERR_HTTP_ROUTE',
+        component: 'cdp-bridge',
+        message: err?.message || String(err),
+        details: { method: req.method, url: req.url, errCode: err?.code || '' }
+      });
       return sendJson(500, { ok: false, error: err?.message || String(err) });
     }
   });
 
-  return { server, token, handleEvent, handleDismiss, handleFocus, reloadConfig };
+  return {
+    server,
+    token,
+    handleEvent,
+    handleDismiss,
+    handleFocus,
+    handleToastActivated,
+    handleApproveAction,
+    handleReplyAction,
+    reloadConfig
+  };
 }
 
 async function runDaemon() {
@@ -546,11 +929,55 @@ async function runDaemon() {
     appendLog('ERROR', `Failed to read renderer-probe.js: ${err.message}`);
   }
 
-  const { server, handleEvent, handleDismiss, handleFocus } = createBridgeServer({
+  let bridgeRef = null;
+  let toastHost = null;
+  if (process.platform === 'win32') {
+    const toastExe = path.resolve(__dirname, '..', 'notifiers', 'win32-toast-host.exe');
+    if (fs.existsSync(toastExe)) {
+      toastHost = createWin32ToastClient({
+        exePath: toastExe,
+        onActivated: (ev) => {
+          void bridgeRef?.handleToastActivated?.(ev).catch((err) => {
+            appendLog('WARN', `Toast activation failed: ${err?.message || err}`, {
+              code: 'ERR_TOAST_ACTIVATED',
+              details: { errCode: err?.code || '' }
+            });
+          });
+        },
+        onEvent: (ev) => {
+          if (ev?.event === 'dismissed') {
+            appendLog('INFO', `Toast dismissed (${ev.reason || 'unknown'})`, {
+              code: 'TOAST_DISMISSED',
+              component: 'win32-toast-host',
+              details: { tag: ev.tag || '', reason: ev.reason || '' }
+            });
+          }
+        },
+        onLog: (lvl, msg, extra) =>
+          appendLog(lvl, msg, {
+            code: extra?.code || 'WIN32_TOAST',
+            component: 'win32-toast-host',
+            details: extra || null
+          })
+      });
+    }
+  }
+
+  const cleanupToastHost = () => {
+    try {
+      toastHost?.close?.();
+    } catch {}
+  };
+  process.on('exit', cleanupToastHost);
+
+  bridgeRef = createBridgeServer({
     dataDir: DATA_DIR,
     token,
+    toastHost,
+    onLog: (entry) => writeLog(entry, DATA_DIR),
     getCdpSessions: () => Array.from(attached.values()).filter((s) => !s.client.closed)
   });
+  const { server, handleEvent, handleDismiss, handleFocus } = bridgeRef;
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -607,7 +1034,7 @@ async function runDaemon() {
       if (attached.has(wsUrl)) {
         const existing = attached.get(wsUrl);
         const alive = await existing.client
-          .evaluate("window.__agyNotifyProbe?.version === '1.2.0'")
+          .evaluate("window.__agyNotifyProbe?.version === '1.5.0'")
           .catch(() => false);
         if (alive) continue;
         existing.client.close();
@@ -642,8 +1069,14 @@ async function runDaemon() {
         await client.send('Page.addScriptToEvaluateOnNewDocument', { source: bootExpr }).catch(() => {});
         await client.evaluate(bootExpr);
         attached.set(wsUrl, { client, targetId: target.id });
-        appendLog('INFO', `Attached CDP target: ${target.title || target.url}`);
-      } catch {
+        appendLog('INFO', `Attached CDP target: ${target.title || target.url}`, {
+          code: 'CDP_ATTACHED'
+        });
+      } catch (err) {
+        appendLog('WARN', `Failed to attach CDP target: ${err?.message || err}`, {
+          code: 'ERR_CDP_ATTACH',
+          details: { target: target.title || target.url, errCode: err?.code || '' }
+        });
         client.close();
       }
     }

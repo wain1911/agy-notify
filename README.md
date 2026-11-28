@@ -1,4 +1,6 @@
 # agy-notify (Notify Me · 消息提醒)
+> 本项目基于 [chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me) 修改。  
+> Based on [chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me), adapted for Antigravity.
 
 An Antigravity notification plugin inspired by [chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me), bringing reliable desktop alerts, Antigravity default notification sound, anti-disturb quiet rules, focus auto-dismiss, and external webhook forwarding (Discord / Bark / Gotify / Custom Webhook) to **Google Antigravity**.
 

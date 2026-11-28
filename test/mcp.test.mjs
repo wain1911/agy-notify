@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
+function startMcpClient(serverPath, dataDir) {
+  const child = spawn(process.execPath, [serverPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, AGY_NOTIFY_DATA_DIR: dataDir }
+  });
+  let buf = '';
+  const pending = new Map();
+
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buf += chunk;
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || 'MCP error'));
+        else resolve(msg.result);
+      }
+    }
+  });
+
+  let nextId = 1;
+  function request(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Timeout waiting for ${method}`));
+      }, 5000);
+      pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        }
+      });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  }
+
+  function notify(method, params = {}) {
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
+  }
+
+  return { child, request, notify };
+}
+
+test('bundled MCP server exposes open_notify_settings, app-only tools, and settings.html UI resource', async () => {
+  const bundleServer = path.resolve('dist/plugin/mcp/server.mjs');
+  assert.ok(fs.existsSync(bundleServer), 'dist/plugin/mcp/server.mjs must exist (run npm run build first)');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-mcp-'));
+  const client = startMcpClient(bundleServer, tmpDir);
+
+  try {
+    const init = await client.request('initialize', {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'test-harness', version: '1.0.0' }
+    });
+    assert.equal(init.serverInfo.name, 'agy-notify');
+    client.notify('notifications/initialized', {});
+
+    const toolsRes = await client.request('tools/list', {});
+    const openTool = toolsRes.tools.find((t) => t.name === 'open_notify_settings');
+    assert.ok(openTool, 'open_notify_settings tool must be registered');
+    assert.equal(openTool._meta?.ui?.resourceUri, 'ui://agy-notify/settings.html');
+    assert.equal(openTool._meta?.['com.google.antigravity/ui']?.entrypoints?.length, 2);
+
+    const saveTool = toolsRes.tools.find((t) => t.name === 'agy_notify_save_config');
+    assert.deepEqual(saveTool?._meta?.ui?.visibility, ['app']);
+
+    const resRead = await client.request('resources/read', { uri: 'ui://agy-notify/settings.html' });
+    assert.equal(resRead.contents[0].mimeType, 'text/html;profile=mcp-app');
+    assert.ok(resRead.contents[0].text.includes('Notify Me'));
+    assert.ok(resRead.contents[0].text.length < 10 * 1024 * 1024);
+
+    const callRes = await client.request('tools/call', {
+      name: 'agy_notify_save_config',
+      arguments: { config: { language: 'zh-CN', sound: { enabled: true } } }
+    });
+    assert.equal(callRes.structuredContent.ok, true);
+    assert.equal(callRes.structuredContent.config.language, 'zh-CN');
+  } finally {
+    client.child.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

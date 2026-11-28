@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mapHookPayloadToEvent } from '../src/hooks/dispatch.mjs';
+
+test('mapHookPayloadToEvent maps ask_question, artifact RequestFeedback, and Stop reasons', () => {
+  const q = mapHookPayloadToEvent('pre_tool_use', {
+    conversationId: 'c1',
+    toolCall: { name: 'ask_question', args: { questions: [{ question: 'Pick a port?' }] } }
+  });
+  assert.equal(q.category, 'needs_you');
+  assert.equal(q.subtype, 'question');
+  assert.equal(q.summary, 'Pick a port?');
+
+  const nonQ = mapHookPayloadToEvent('pre_tool_use', {
+    conversationId: 'c1',
+    toolCall: { name: 'read_file', args: {} }
+  });
+  assert.equal(nonQ, null);
+
+  const plan = mapHookPayloadToEvent('post_tool_use', {
+    conversationId: 'c2',
+    toolCall: {
+      name: 'write_file',
+      args: { ArtifactMetadata: { RequestFeedback: true, Summary: 'Implementation plan ready' } }
+    }
+  });
+  assert.equal(plan.category, 'needs_you');
+  assert.equal(plan.subtype, 'plan_review');
+  assert.equal(plan.summary, 'Implementation plan ready');
+
+  const stopOk = mapHookPayloadToEvent('stop', {
+    conversationId: 'c3',
+    terminationReason: 'NO_TOOL_CALL'
+  });
+  assert.equal(stopOk.category, 'reply_finished');
+
+  const stopErr = mapHookPayloadToEvent('stop', {
+    conversationId: 'c3',
+    terminationReason: 'MAX_INVOCATIONS'
+  });
+  assert.equal(stopErr.category, 'error');
+
+  const stopCancel = mapHookPayloadToEvent('stop', {
+    conversationId: 'c3',
+    terminationReason: 'USER_CANCELED'
+  });
+  assert.equal(stopCancel, null);
+});
+
+test('hooks/dispatch.mjs CLI outputs valid JSON contract and never blocks', () => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-hook-'));
+  try {
+    const resPre = spawnSync(
+      process.execPath,
+      ['src/hooks/dispatch.mjs', '--event', 'pre_tool_use'],
+      {
+        input: JSON.stringify({ conversationId: 'c1', toolCall: { name: 'read_file', args: {} } }),
+        encoding: 'utf8',
+        env: { ...process.env, AGY_NOTIFY_DATA_DIR: tmpData }
+      }
+    );
+    assert.equal(resPre.status, 0);
+    assert.deepEqual(JSON.parse(resPre.stdout.trim()), { decision: 'allow' });
+
+    const resPost = spawnSync(
+      process.execPath,
+      ['src/hooks/dispatch.mjs', '--event', 'post_tool_use'],
+      {
+        input: JSON.stringify({ conversationId: 'c1', toolCall: { name: 'write_file', args: {} } }),
+        encoding: 'utf8',
+        env: { ...process.env, AGY_NOTIFY_DATA_DIR: tmpData }
+      }
+    );
+    assert.equal(resPost.status, 0);
+    assert.deepEqual(JSON.parse(resPost.stdout.trim()), {});
+
+    const resStop = spawnSync(
+      process.execPath,
+      ['src/hooks/dispatch.mjs', '--event', 'stop'],
+      {
+        input: JSON.stringify({ conversationId: 'c1', terminationReason: 'USER_CANCELED' }),
+        encoding: 'utf8',
+        env: { ...process.env, AGY_NOTIFY_DATA_DIR: tmpData }
+      }
+    );
+    assert.equal(resStop.status, 0);
+    assert.deepEqual(JSON.parse(resStop.stdout.trim()), { decision: 'allow' });
+  } finally {
+    fs.rmSync(tmpData, { recursive: true, force: true });
+  }
+});

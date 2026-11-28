@@ -1,0 +1,93 @@
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs';
+
+/**
+ * Resolve persistent runtime data directory for agy-notify.
+ */
+export function resolveDataDir(overrideDir) {
+  if (overrideDir) return path.resolve(overrideDir);
+  if (process.env.AGY_NOTIFY_DATA_DIR) {
+    return path.resolve(process.env.AGY_NOTIFY_DATA_DIR);
+  }
+  return path.join(os.homedir(), '.gemini', 'antigravity', 'agy-notify');
+}
+
+/**
+ * Resolve Antigravity plugin installation directory.
+ */
+export function resolvePluginInstallDir(overrideDir) {
+  if (overrideDir) return path.resolve(overrideDir);
+  if (process.env.AGY_NOTIFY_PLUGIN_DIR) {
+    return path.resolve(process.env.AGY_NOTIFY_PLUGIN_DIR);
+  }
+  return path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-notify');
+}
+
+export function resolveConfigPath(dataDir) {
+  return path.join(resolveDataDir(dataDir), 'config.json');
+}
+
+export function resolveBridgeFilePath(dataDir) {
+  return path.join(resolveDataDir(dataDir), 'bridge.json');
+}
+
+export function resolvePidFilePath(dataDir) {
+  return path.join(resolveDataDir(dataDir), 'daemon.pid');
+}
+
+export function resolveLogFilePath(dataDir) {
+  return path.join(resolveDataDir(dataDir), 'daemon.log');
+}
+
+export function resolveHistoryFilePath(dataDir) {
+  return path.join(resolveDataDir(dataDir), 'history.jsonl');
+}
+
+/**
+ * Discover Antigravity Stable & Insiders DevToolsActivePort and argv.json fallback ports.
+ */
+export function resolveChannelEndpoints() {
+  return ['stable', 'insiders'].map((channelName) => {
+    const home = os.homedir();
+    const isInsiders = channelName === 'insiders';
+    const appDirName = isInsiders ? 'Antigravity - Insiders' : 'Antigravity';
+    let portFile;
+    if (process.platform === 'darwin') {
+      portFile = path.join(home, 'Library', 'Application Support', appDirName, 'DevToolsActivePort');
+    } else if (process.platform === 'win32') {
+      const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+      portFile = path.join(appData, appDirName, 'DevToolsActivePort');
+    } else {
+      const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+      portFile = path.join(xdgConfig, appDirName, 'DevToolsActivePort');
+    }
+
+    const dotDir = path.join(home, isInsiders ? '.antigravity-insiders' : '.antigravity');
+    const argvPath = path.join(dotDir, 'argv.json');
+    let fallbackPort = isInsiders ? 9223 : 9222;
+    try {
+      if (fs.existsSync(argvPath)) {
+        const stripped = fs
+          .readFileSync(argvPath, 'utf8')
+          .replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+        const match = stripped.match(/"remote-debugging-port"\s*:\s*(\d+)/);
+        if (match && Number.parseInt(match[1], 10) > 0) {
+          fallbackPort = Number.parseInt(match[1], 10);
+        }
+      }
+    } catch {
+      // Ignore malformed argv.json
+    }
+
+    const channelInstalled =
+      fs.existsSync(portFile) || fs.existsSync(path.dirname(portFile)) || fs.existsSync(dotDir);
+
+    return {
+      channel: channelName,
+      portFile,
+      fallbackPort,
+      channelInstalled
+    };
+  });
+}

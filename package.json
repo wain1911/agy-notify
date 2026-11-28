@@ -1,6 +1,6 @@
 {
   "name": "agy-notify",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Smart desktop notifications, Antigravity default sound, anti-disturb quiet rules, and external webhook forwarding for Google Antigravity.",
   "type": "module",
   "engines": {

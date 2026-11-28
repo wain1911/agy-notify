@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "pluginRoot": "dist/plugin",
+  "categories": ["productivity", "developer-tools"],
+  "tags": ["notification", "sound", "desktop-alert", "antigravity"],
+  "platforms": ["win32", "darwin", "linux"],
+  "releaseAsset": "agy-notify.tar.gz"
+}

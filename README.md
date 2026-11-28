@@ -82,4 +82,8 @@ npm test
 
 ## License
 
+<<<<<<< HEAD
 MIT —— 见 LICENSE
+=======
+MIT —— 见 [LICENSE](LICENSE)
+>>>>>>> ba6ff42 (补全原作者版权声明并添加项目来源与协议链接)

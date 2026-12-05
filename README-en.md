@@ -4,14 +4,14 @@
 
 > Adapted from [chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me) for **Google Antigravity**.
 
-A non-invasive notification plugin for **Google Antigravity** featuring approval, plan review, question, reply-completion, and error alerts, Antigravity's built-in notification chimes, anti-disturb quiet rules, 10-second auto-dismiss, window title status badges, interactive Windows toast actions (click-to-focus, inline reply box, Allow Once / Reject), structured error-code logging, and external webhook forwarding (Discord / Bark / Gotify / Custom Webhook).
+A smart notification plugin for **Antigravity** featuring approval, plan review, question, reply-completion, and error alerts, native built-in notification chimes, and external forwarding via Discord, Bark, Gotify, or Custom Webhooks.
 
 ---
 
 ## Purpose & Typical Use Cases
 
-1. **Unattended Long Tasks & Parallel Conversations**  
-   Run builds, tests, refactors, or multiple concurrent chats in Antigravity while working in your editor, browser, or other apps. Whenever an agent requests **tool/command approval**, waits for **Artifact plan review**, **asks a question**, **finishes a reply**, or **stops with an error/limit**, `agy-notify` alerts you immediately.
+1. **Progress Alerts for Background Long Tasks & Parallel Conversations**  
+   Run builds, tests, refactors, or multiple concurrent chats in Antigravity while switching freely to your editor, browser, or other apps. Whenever an agent requests **tool/command approval**, waits for **Artifact plan review**, **asks a question**, **finishes a reply**, or **stops with an error/limit**, the plugin alerts you right away—so you no longer have to worry about Antigravity missing notifications.
 2. **Zero-Switch Desktop Interaction (Windows Interactive Toasts)**  
    - **Click the toast body**: Forces Antigravity to the foreground and navigates directly to the originating conversation.  
    - **Inline reply box**: Type a follow-up directly in the Windows notification and click **Send** to submit it to the agent without switching windows.  
@@ -35,12 +35,15 @@ A non-invasive notification plugin for **Google Antigravity** featuring approval
 - **Native Antigravity Sound & Duplicate Suppression**:
   - Fetches and caches Antigravity's same-origin MP3 assets (`/antigravityActionRequired.mp3` and `/antigravityCascadeDone.mp3`) via CDP while keeping the OS toast muted (`<audio silent="true"/>`), avoiding the generic Windows chime.
   - Intercepts Antigravity's redundant `window.fetch` calls for those two alert MP3s (without affecting `/voices/` or other requests) and enforces a 2-second per-sound cooldown so chimes never double-play.
+- **Audio & Notification Self-Check + Independent Audio Track**:
+  - On Windows startup and install, `win32-toast-host.exe` automatically ensures Windows `ToastEnabled` and Antigravity's `SoundEnabled` notification registry keys are enabled—no manual `Win + I` tweaking required.
+  - If Windows "System Sounds" is muted in the Volume Mixer (common for audio producers), `agy-notify` respects that preference without forcing System Sounds back on, and plays cached native chimes (or a gentle synthesized fallback chime) over an independent audio track.
 - **Quiet Policies, Auto-Dismiss & Title Badges**:
-  - Quiet policies: `mute_active_conversation` (default), `background_only`, `always`.
+  - Defaults to `always` (**Always Notify, including when Antigravity is open**, firing both sound and desktop notifications for requests and replies); you can also switch anytime in the panel to `mute_active_conversation` (Mute Active Chat Only) or `background_only` (Background Window Only).
   - Auto-dismiss modes: `both` (timed + dismiss on focus, default `10s`), `on_focus`, `timed`.
   - Window title prefixes (`Needs you · ` / `Done · ` / `Error · `, or localized Chinese equivalents) automatically clear on focus.
-- **Visual Settings Panel**:
-  - Native MCP App (`open_notify_settings`) accessible as **Notify Me** in the left sidebar and side-pane `+` menu, with auto-save, bilingual UI (`auto` / `zh-CN` / `en`), local/external test triggers, and recent notification history.
+- **Compact Collapsible Settings Panel**:
+  - Native MCP App (`open_notify_settings`) accessible as **Notify Me** in the left sidebar and side-pane `+` menu, featuring a top Audio Self-Check status bar, focused everyday controls, and default-collapsed drawers for advanced options, webhooks, and recent history.
 
 ---
 
@@ -83,7 +86,29 @@ At the very top of the **Notify Me** panel is the **Interactive Desktop Toast** 
 
 ---
 
-## Quick Start & Common Commands
+## One-Click Install (Recommended) & Common Commands
+
+### Option 1: Remote One-Line Installer (No `git clone` or local build needed)
+
+- **Windows (PowerShell)**:
+
+```powershell
+irm https://raw.githubusercontent.com/wain1911/agy-notify/main/scripts/install-online.ps1 | iex
+```
+
+- **macOS / Linux**:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/wain1911/agy-notify/main/scripts/install-online.sh | bash
+```
+
+> If Node.js >= 22 is missing, the installer interactively offers to install it via `winget` / `brew`; otherwise it installs non-interactively, configures autostart, runs the audio self-check, and sends a test toast.
+
+### Option 2: Double-Click Installer (Windows Repo)
+
+Double-click **[install.bat](install.bat)** in the repository root to auto-check Node.js, build, install, run the audio self-check, and send a test toast; double-click **[uninstall.bat](uninstall.bat)** to uninstall.
+
+### Option 3: Developer Commands
 
 ```bash
 npm install

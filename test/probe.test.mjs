@@ -109,6 +109,7 @@ function createProbeHarness({
     ...(Audio ? { Audio } : {}),
     ...(URL ? { URL } : {}),
     ...(typeof Response === 'function' ? { Response } : {}),
+    btoa: (str) => Buffer.from(str, 'binary').toString('base64'),
     fetch: fetchFn,
     setTimeout: (fn) => {
       timers.push(fn);
@@ -569,6 +570,61 @@ test('renderer-probe clickApprovalAction clicks Allow Once (not Always Allow) or
   const inputRes = harness.window.__agyNotifyProbe.focusChatInput();
   assert.equal(inputRes.ok, true);
   assert.equal(inputFocused, true);
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe protects foreground notification from immediate focus-jitter dismiss and caches fetched MP3', async () => {
+  const harness = createProbeHarness({
+    Audio: class MockAudio {
+      addEventListener() {}
+      async play() {}
+    },
+    URL: {
+      createObjectURL: () => 'blob:mock-cache',
+      revokeObjectURL: () => {}
+    },
+    fetchImpl: async () => ({
+      ok: true,
+      blob: async () => ({
+        arrayBuffer: async () => new Uint8Array([73, 68, 51, 1, 2, 3]).buffer
+      })
+    })
+  });
+
+  harness.window.__agyNotifyProbe.configure({
+    config: {
+      enabled: true,
+      local: {
+        enabled: true,
+        quietPolicy: 'always',
+        dismissOnFocus: true,
+        suppressBuiltinDuplicates: true
+      }
+    }
+  });
+
+  await harness.window.__agyNotifyProbe.showNotification({
+    title: 'FG Alert',
+    body: 'Hello',
+    silent: false,
+    skipPopup: true,
+    shownWhileFocused: true,
+    category: 'reply_finished'
+  });
+
+  // Allow microtask for blob.arrayBuffer().then(...) to post /cache-sound
+  await new Promise((r) => setTimeout(r, 10));
+
+  const cacheCall = harness.bridgeCalls.find((c) => c.route === '/cache-sound');
+  assert.ok(cacheCall, 'expected /cache-sound bridge call');
+  assert.equal(cacheCall.body.soundFile, '/antigravityCascadeDone.mp3');
+  assert.ok(cacheCall.body.base64.length > 0);
+
+  // Triggering focus within the foreground grace window must NOT emit /dismiss
+  const beforeCalls = harness.bridgeCalls.length;
+  harness.triggerFocus();
+  assert.equal(harness.bridgeCalls.length, beforeCalls);
 
   harness.window.__agyNotifyProbeCleanup();
 });

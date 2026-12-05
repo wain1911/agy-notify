@@ -7,7 +7,7 @@ export const AUTO_DISMISS_MODES = ['on_focus', 'timed', 'both'];
 export const LANGUAGES = ['auto', 'zh-CN', 'en'];
 
 export const DEFAULT_CONFIG = {
-  version: 1,
+  version: 2,
   enabled: true,
   language: 'auto',
   events: {
@@ -23,7 +23,7 @@ export const DEFAULT_CONFIG = {
   local: {
     enabled: true,
     interactiveToast: true,
-    quietPolicy: 'mute_active_conversation',
+    quietPolicy: 'always',
     autoDismissMode: 'both',
     autoDismissSeconds: 10,
     dismissOnFocus: true,
@@ -91,6 +91,7 @@ function asStr(val, fallback = '') {
  */
 export function normalizeConfig(raw) {
   const src = isPlainObject(raw) ? raw : {};
+  const rawVersion = Number(src.version) || 1;
   const ev = isPlainObject(src.events) ? src.events : {};
   const snd = isPlainObject(src.sound) ? src.sound : {};
   const loc = isPlainObject(src.local) ? src.local : {};
@@ -102,8 +103,15 @@ export function normalizeConfig(raw) {
   const gotify = isPlainObject(ext.gotify) ? ext.gotify : {};
   const webhook = isPlainObject(ext.webhook) ? ext.webhook : {};
 
+  let quietPolicy = QUIET_POLICIES.includes(loc.quietPolicy)
+    ? loc.quietPolicy
+    : DEFAULT_CONFIG.local.quietPolicy;
+  if (rawVersion < 2 && quietPolicy === 'mute_active_conversation') {
+    quietPolicy = 'always';
+  }
+
   return {
-    version: 1,
+    version: 2,
     enabled: asBool(src.enabled, DEFAULT_CONFIG.enabled),
     language: LANGUAGES.includes(src.language) ? src.language : DEFAULT_CONFIG.language,
     events: {
@@ -119,9 +127,7 @@ export function normalizeConfig(raw) {
     local: {
       enabled: asBool(loc.enabled, DEFAULT_CONFIG.local.enabled),
       interactiveToast: asBool(loc.interactiveToast, DEFAULT_CONFIG.local.interactiveToast),
-      quietPolicy: QUIET_POLICIES.includes(loc.quietPolicy)
-        ? loc.quietPolicy
-        : DEFAULT_CONFIG.local.quietPolicy,
+      quietPolicy,
       autoDismissMode: AUTO_DISMISS_MODES.includes(loc.autoDismissMode)
         ? loc.autoDismissMode
         : DEFAULT_CONFIG.local.autoDismissMode,
@@ -195,7 +201,15 @@ export function loadConfig(dataDir) {
       return normalizeConfig(DEFAULT_CONFIG);
     }
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return normalizeConfig(raw);
+    const normalized = normalizeConfig(raw);
+    if ((Number(raw?.version) || 1) < 2) {
+      try {
+        atomicWriteJson(filePath, normalized);
+      } catch {
+        // Ignore read-only config dir during migration
+      }
+    }
+    return normalized;
   } catch {
     return normalizeConfig(DEFAULT_CONFIG);
   }

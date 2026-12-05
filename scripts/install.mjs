@@ -227,13 +227,51 @@ async function main() {
   const daemonPath = path.join(pluginDir, 'daemon', 'cdp-bridge.mjs');
   const autostart = registerAutostartAndStart(daemonPath, dataDir);
 
+  let audioCheck = null;
+  try {
+    const deadline = Date.now() + 3500;
+    const bridgePath = path.join(dataDir, 'bridge.json');
+    while (Date.now() < deadline) {
+      if (fs.existsSync(bridgePath)) {
+        const bridge = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
+        if (bridge?.port && bridge?.token) {
+          const healthRes = await fetch(`http://127.0.0.1:${bridge.port}/health`).catch(() => null);
+          if (healthRes?.ok) {
+            const fixRes = await fetch(`http://127.0.0.1:${bridge.port}/audio-fix`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-agy-notify-token': bridge.token
+              },
+              body: JSON.stringify({
+                fixNotifications: true,
+                unmuteAntigravity: true,
+                unmuteSystemSounds: false,
+                unmuteMaster: false
+              })
+            }).catch(() => null);
+            if (fixRes?.ok) {
+              const fixJson = await fixRes.json();
+              audioCheck = fixJson?.status || fixJson;
+            }
+            break;
+          }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  } catch {
+    // Best-effort audio self-check on install
+  }
+
   console.log(
     JSON.stringify(
       {
         ok: true,
         pluginDir,
         dataDir,
-        autostart
+        autostart,
+        ...(audioCheck ? { audioCheck } : {})
       },
       null,
       2

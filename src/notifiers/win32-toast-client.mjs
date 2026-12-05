@@ -171,6 +171,31 @@ export function createWin32ToastClient({
     focus() {
       return sendCommand({ cmd: 'focus' });
     },
+    checkAudio() {
+      return sendCommand({ cmd: 'check_audio', aumid });
+    },
+    fixAudio({
+      fixNotifications = true,
+      unmuteAntigravity = true,
+      unmuteSystemSounds = false,
+      unmuteMaster = false
+    } = {}) {
+      return sendCommand({
+        cmd: 'fix_audio',
+        aumid,
+        fixNotifications: Boolean(fixNotifications),
+        unmuteAntigravity: Boolean(unmuteAntigravity),
+        unmuteSystemSounds: Boolean(unmuteSystemSounds),
+        unmuteMaster: Boolean(unmuteMaster)
+      });
+    },
+    playSound({ filePath = '', category = 'reply_finished' } = {}) {
+      return sendCommand({
+        cmd: 'play_sound',
+        filePath: String(filePath || ''),
+        category: String(category || 'reply_finished')
+      });
+    },
     close() {
       closing = true;
       settleAll('toast_host_closed');

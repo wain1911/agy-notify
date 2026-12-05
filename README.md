@@ -2,16 +2,16 @@
 
 [简体中文](README.md) | [English](README-en.md)
 
-> 本项目基于 [chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me) 适配开发，专为 **Google Antigravity** 打造。
+> 本项目基于 [chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me) 适配开发，适配 **Google Antigravity** 。
 
-一款零侵入的 **Antigravity** 智能通知插件：支持审批 / 方案确认 / 提问 / 回复完成 / 异常中断提醒、原生内置音效、防骚扰静默策略、默认 10 秒自动收起、窗口标题状态标记、Windows 交互式弹窗（点击前置跳回会话、内置回复输入框、允许一次 / 拒绝）、结构化错误码日志，以及 Discord / Bark / Gotify / 自定义 Webhook 外部转发。
+一款 **Antigravity** 智能通知插件：支持审批 / 方案确认 / 提问 / 回复完成 / 异常中断提醒、原生内置音效，以及 Discord / Bark / Gotify / 自定义 Webhook 外部转发。
 
 ---
 
 ## 项目用途与典型使用场景
 
-1. **后台长任务与多会话并发盯防**  
-   当你在 Antigravity 中跑构建、测试、代码重构或多对话并行时，可以放心切到编辑器、浏览器或其他应用；一旦 Agent 需要**命令/工具审批**、**Artifact 方案确认**、**向你提问**、**完成本轮回复**或**报错/触达上限中断**，插件会第一时间提醒你。
+1. **后台长任务与多会话并发的进度提醒** 
+   当你在 Antigravity 中跑构建、测试、代码重构或多对话并行时，可以放心切到编辑器、浏览器或其他应用；一旦 Agent 需要**命令/工具审批**、**Artifact 方案确认**、**向你提问**、**完成本轮回复**或**报错/触达上限中断**，插件会第一时间提醒你，无需再担心反重力老是不弹消息。
 2. **不切窗口直接交互（Windows 交互式桌面通知）**  
    - **点击通知本体**：强制将 Antigravity 窗口拉到前台，并自动跳转到触发通知的对应对话。  
    - **通知内直接回复**：通知卡片内置回复输入框与 **「发送」** 按钮，不用切回客户端即可直接向 Agent 发送指令。  
@@ -35,12 +35,15 @@
 - **原生音效与去重**：
   - 通过 CDP 同源拉取并缓存 Antigravity 客户端内置 MP3（`/antigravityActionRequired.mp3` 与 `/antigravityCascadeDone.mp3`），同时将系统 Toast 设为 `<audio silent="true"/>`，不再响 Windows 默认提示音。
   - 自动拦截客户端 `window.fetch` 对内置提示音的重复拉取（不影响 `/voices/` 等其他音频），配合 2 秒同音效冷却时间，彻底消除双响。
+- **声音自检与独立音轨兜底（免手动进系统设置）**：
+  - Windows 启动与安装时自动检查并补全 `ToastEnabled` 与 Antigravity 的「允许通知播放声音」注册表开关，无需手动打开 `Win + I`。
+  - 编曲用户常在 Windows 音量合成器静音「系统声音」——插件不强行取消你的静音，而是优先走独立音轨直接播放缓存的原生 MP3（无缓存时自动合成柔和双音提示音），保持无双响且清晰可闻。
 - **防骚扰与标题标记**：
-  - 支持 `mute_active_conversation`（仅当前对话静默，默认）、`background_only`（仅后台窗口提醒）、`always`（总是提醒）。
+  - 默认采用 `always`（**总是提醒，含反重力页面打开时**，请求与答复都会实时发声并弹窗）；也可随时在面板切换为 `mute_active_conversation`（仅当前对话静默）或 `background_only`（仅后台窗口提醒）。
   - 支持 `both`（定时 + 切回立刻收起，默认 `10s`）、`on_focus`（仅切回收起）、`timed`（仅定时消失）。
   - 窗口标题自动添加状态前缀：`需要你·` / `完成·` / `出错·`（英文环境为 `Needs you · ` / `Done · ` / `Error · `），切回后自动清除。
-- **可视化设置面板**：
-  - 原生 MCP App 工具 `open_notify_settings`，在 Antigravity 左侧栏与侧边栏 `+` 菜单提供 **Notify Me** 面板，支持中/英双语自动切换、实时保存、测试本地/外部通知与查看最近记录。
+- **精简可折叠设置面板**：
+  - 原生 MCP App (`open_notify_settings`) 在 Antigravity 左侧栏与侧边栏 `+` 菜单提供 **Notify Me** 面板：首屏聚焦声音自检条与高频开关，低频进阶设置、Webhook 转发与最近记录默认折叠按需展开。
 
 ---
 
@@ -83,7 +86,29 @@
 
 ---
 
-## 快速安装与常用命令
+## 一键安装（推荐）与常用命令
+
+### 方式一：远程一行命令安装（无需 `git clone` 和本地编译）
+
+- **Windows (PowerShell)**：
+
+```powershell
+irm https://raw.githubusercontent.com/wain1911/agy-notify/main/scripts/install-online.ps1 | iex
+```
+
+- **macOS / Linux**：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/wain1911/agy-notify/main/scripts/install-online.sh | bash
+```
+
+> 若本机未安装 Node.js >= 22，安装脚本会交互询问是否通过 `winget` / `brew` 自动安装；已有环境则全程零交互完成下载、部署、开机自启、声音自检与测试弹窗。
+
+### 方式二：下载源码后双击安装（Windows）
+
+直接双击仓库根目录的 **[install.bat](install.bat)** 即可全自动完成环境检测、构建、部署、声音自检与测试通知；卸载可双击 **[uninstall.bat](uninstall.bat)**。
+
+### 方式三：开发者手动命令
 
 ```bash
 npm install

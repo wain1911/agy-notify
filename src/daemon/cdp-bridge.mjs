@@ -16,7 +16,8 @@ import {
   resolveBridgeFilePath,
   resolveChannelEndpoints,
   resolveDataDir,
-  resolvePidFilePath
+  resolvePidFilePath,
+  resolveSoundsDir
 } from '../shared/paths.mjs';
 import { loadConfig, saveBridgeState } from '../shared/config.mjs';
 import { appendHistory } from '../shared/history.mjs';
@@ -244,6 +245,41 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const ALLOWED_SOUND_FILES = {
+  '/antigravityActionRequired.mp3': 'antigravityActionRequired.mp3',
+  '/antigravityCascadeDone.mp3': 'antigravityCascadeDone.mp3'
+};
+const MAX_CACHED_SOUND_BYTES = 512 * 1024;
+
+function resolveCachedSoundPath(dataDir, category) {
+  const fileName =
+    category === 'needs_you' || category === 'error'
+      ? 'antigravityActionRequired.mp3'
+      : 'antigravityCascadeDone.mp3';
+  const filePath = path.join(resolveSoundsDir(dataDir), fileName);
+  return fs.existsSync(filePath) ? filePath : '';
+}
+
+function saveCachedSound(dataDir, { soundFile = '', base64 = '' } = {}) {
+  const safeName = ALLOWED_SOUND_FILES[String(soundFile || '').trim()];
+  if (!safeName) return { ok: false, error: 'disallowed_sound_file' };
+  const raw = String(base64 || '').trim();
+  if (!raw || raw.length > Math.ceil((MAX_CACHED_SOUND_BYTES * 4) / 3) + 16) {
+    return { ok: false, error: 'invalid_sound_payload' };
+  }
+  const buf = Buffer.from(raw, 'base64');
+  if (buf.length === 0 || buf.length > MAX_CACHED_SOUND_BYTES) {
+    return { ok: false, error: 'invalid_sound_size' };
+  }
+  const soundsDir = resolveSoundsDir(dataDir);
+  fs.mkdirSync(soundsDir, { recursive: true });
+  const target = path.join(soundsDir, safeName);
+  const tmp = `${target}.tmp_${process.pid}_${Date.now()}`;
+  fs.writeFileSync(tmp, buf);
+  fs.renameSync(tmp, target);
+  return { ok: true, path: target, bytes: buf.length };
+}
+
 /**
  * Create the core notification orchestration server (testable independently of CDP).
  */
@@ -327,8 +363,14 @@ export function createBridgeServer({
 
   async function dispatchLocalToTargets(payload) {
     const sessions = getCdpSessions();
+    const useInteractive = payload.interactiveToast !== false;
+    const useForegroundWin32Toast =
+      !useInteractive &&
+      Boolean(payload.isFocused) &&
+      !payload.skipPopup &&
+      Boolean(toastHost && toastHost.isAvailable());
 
-    if (payload.interactiveToast !== false && toastHost && toastHost.isAvailable()) {
+    if ((useInteractive || useForegroundWin32Toast) && toastHost && toastHost.isAvailable()) {
       let soundOutcome = payload.silent ? 'muted' : 'os_default';
       let soundFile = '';
       if (sessions.length > 0) {
@@ -349,6 +391,24 @@ export function createBridgeServer({
         }
       }
 
+      if (
+        !payload.silent &&
+        soundOutcome !== 'antigravity_audio' &&
+        typeof toastHost.playSound === 'function'
+      ) {
+        try {
+          const playRes = await toastHost.playSound({
+            filePath: resolveCachedSoundPath(dataDir, payload.category),
+            category: payload.category
+          });
+          if (playRes?.ok) {
+            soundOutcome = 'independent_audio';
+          }
+        } catch {
+          // Fall back to WinRT toast audio if independent playback fails
+        }
+      }
+
       const lang = resolveLang(payload.lang || cachedConfig.language);
       const nonce = createActionNonce({
         conversationId: payload.conversationId,
@@ -357,7 +417,7 @@ export function createBridgeServer({
       });
       const encodedConv = encodeURIComponent(payload.conversationId || '');
       const actions = [];
-      if (payload.subtype === 'approval' || payload.includeApprovalActions) {
+      if (useInteractive && (payload.subtype === 'approval' || payload.includeApprovalActions)) {
         actions.push(
           {
             label: t(lang, 'actionAllowOnce'),
@@ -370,18 +430,27 @@ export function createBridgeServer({
         );
       }
 
+      const muteToastAudio =
+        Boolean(payload.silent) ||
+        soundOutcome === 'antigravity_audio' ||
+        soundOutcome === 'independent_audio';
+
       const xml = buildWin32ToastXml({
         title: payload.title,
         body: payload.body,
-        silent: soundOutcome === 'antigravity_audio' ? true : Boolean(payload.silent),
+        silent: muteToastAudio,
         launch: `action=focus&conv=${encodedConv}&nonce=${nonce}`,
-        input: {
-          id: 'reply',
-          placeholder: t(lang, 'replyPlaceholder'),
-          sendLabel: t(lang, 'actionSend'),
-          sendArguments: `action=reply&conv=${encodedConv}&nonce=${nonce}`
-        },
-        actions
+        ...(useInteractive
+          ? {
+              input: {
+                id: 'reply',
+                placeholder: t(lang, 'replyPlaceholder'),
+                sendLabel: t(lang, 'actionSend'),
+                sendArguments: `action=reply&conv=${encodedConv}&nonce=${nonce}`
+              },
+              actions
+            }
+          : {})
       });
 
       const rawSec = Number(payload.autoDismissSeconds) || 0;
@@ -398,7 +467,7 @@ export function createBridgeServer({
           level: 'INFO',
           code: 'TOAST_SHOWN',
           component: 'cdp-bridge',
-          message: 'Interactive toast displayed',
+          message: useInteractive ? 'Interactive toast displayed' : 'Foreground WinRT toast displayed',
           details: {
             tag: payload.tag,
             aumid: toastRes.aumid || '',
@@ -408,7 +477,7 @@ export function createBridgeServer({
         });
         return {
           ok: true,
-          transport: 'win32_interactive',
+          transport: useInteractive ? 'win32_interactive' : 'win32_foreground_toast',
           sound: soundOutcome,
           ...(soundFile ? { soundFile } : {})
         };
@@ -478,6 +547,7 @@ export function createBridgeServer({
 
     let localResult = null;
     if (evaluation.shouldNotifyLocal) {
+      const isFocusedNow = Boolean(windowState.isFocused) && windowState.visibilityState !== 'hidden';
       const useInteractive =
         Boolean(cfg.local.interactiveToast) && Boolean(toastHost && toastHost.isAvailable());
       const skipPopup = useInteractive
@@ -493,6 +563,8 @@ export function createBridgeServer({
         silent: !cfg.sound.enabled,
         interactiveToast: Boolean(cfg.local.interactiveToast),
         skipPopup,
+        isFocused: isFocusedNow,
+        shownWhileFocused: isFocusedNow,
         lang: evaluation.formatted.lang,
         category: evaluation.event.category,
         subtype: evaluation.event.subtype,
@@ -780,6 +852,62 @@ export function createBridgeServer({
     return res;
   }
 
+  async function handleAudioCheck() {
+    if (toastHost && typeof toastHost.checkAudio === 'function' && toastHost.isAvailable()) {
+      try {
+        const res = await toastHost.checkAudio();
+        emitLog({
+          level: res?.healthy === false ? 'WARN' : 'INFO',
+          code: 'AUDIO_CHECK',
+          component: 'win32-toast-host',
+          message: res?.healthy === false ? 'Audio/notification check found issues' : 'Audio/notification check healthy',
+          details: {
+            healthy: Boolean(res?.healthy),
+            issues: Array.isArray(res?.issues) ? res.issues.map((i) => i.code) : []
+          }
+        });
+        return res;
+      } catch (err) {
+        emitLog({
+          level: 'ERROR',
+          code: 'ERR_AUDIO_CHECK',
+          component: 'win32-toast-host',
+          message: err?.message || 'Audio check failed'
+        });
+        return { ok: false, platform: process.platform, supported: true, healthy: false, error: err?.message || 'audio_check_failed', issues: [] };
+      }
+    }
+    return { ok: true, platform: process.platform, supported: false, healthy: true, independentAudioReady: false, issues: [] };
+  }
+
+  async function handleAudioFix(options = {}) {
+    if (toastHost && typeof toastHost.fixAudio === 'function' && toastHost.isAvailable()) {
+      try {
+        const res = await toastHost.fixAudio(options);
+        emitLog({
+          level: 'INFO',
+          code: 'AUDIO_AUTOFIX',
+          component: 'win32-toast-host',
+          message: 'Applied audio/notification fixes',
+          details: {
+            applied: Array.isArray(res?.applied) ? res.applied : [],
+            healthy: Boolean(res?.status?.healthy)
+          }
+        });
+        return res;
+      } catch (err) {
+        emitLog({
+          level: 'ERROR',
+          code: 'ERR_AUDIO_CHECK',
+          component: 'win32-toast-host',
+          message: err?.message || 'Audio fix failed'
+        });
+        return { ok: false, error: err?.message || 'audio_fix_failed' };
+      }
+    }
+    return { ok: true, platform: process.platform, supported: false, applied: [], status: { ok: true, platform: process.platform, supported: false, healthy: true, issues: [] } };
+  }
+
   function isAllowedOrigin(origin) {
     return (
       typeof origin === 'string' &&
@@ -858,12 +986,15 @@ export function createBridgeServer({
         const lang = resolveLang(cfg.language);
         const ws = await queryWindowState();
         const includeApprovalActions = Boolean(body?.includeApprovalActions ?? true);
+        const isFocusedNow = Boolean(ws?.isFocused) && ws?.visibilityState !== 'hidden';
         const result = await dispatchLocalToTargets({
           title: t(lang, 'testLocalTitle'),
           body: t(lang, 'testLocalBody'),
           silent: !cfg.sound.enabled,
           interactiveToast: Boolean(cfg.local.interactiveToast),
           skipPopup: false,
+          isFocused: isFocusedNow,
+          shownWhileFocused: isFocusedNow,
           lang,
           includeApprovalActions,
           category: typeof body?.category === 'string' && body.category ? body.category : 'reply_finished',
@@ -874,6 +1005,16 @@ export function createBridgeServer({
           titlePrefix: ''
         });
         return sendJson(200, result);
+      }
+      if (req.method === 'GET' && req.url === '/audio-check') {
+        return sendJson(200, await handleAudioCheck());
+      }
+      if (req.method === 'POST' && req.url === '/audio-fix') {
+        return sendJson(200, await handleAudioFix(body));
+      }
+      if (req.method === 'POST' && req.url === '/cache-sound') {
+        const resCache = saveCachedSound(dataDir, body);
+        return sendJson(resCache.ok ? 200 : 400, resCache);
       }
       if (req.method === 'POST' && req.url === '/test-external') {
         const cfg = reloadConfig();
@@ -913,6 +1054,9 @@ export function createBridgeServer({
     handleToastActivated,
     handleApproveAction,
     handleReplyAction,
+    handleAudioCheck,
+    handleAudioFix,
+    handleCacheSound: (payload) => saveCachedSound(dataDir, payload),
     reloadConfig
   };
 }
@@ -977,7 +1121,7 @@ async function runDaemon() {
     onLog: (entry) => writeLog(entry, DATA_DIR),
     getCdpSessions: () => Array.from(attached.values()).filter((s) => !s.client.closed)
   });
-  const { server, handleEvent, handleDismiss, handleFocus } = bridgeRef;
+  const { server, handleEvent, handleDismiss, handleFocus, handleAudioFix, handleCacheSound } = bridgeRef;
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -998,6 +1142,15 @@ async function runDaemon() {
     DATA_DIR
   );
   appendLog('INFO', `Bridge listening on ${bridgeUrl} (PID ${process.pid})`);
+
+  if (toastHost && toastHost.isAvailable()) {
+    void handleAudioFix({
+      fixNotifications: true,
+      unmuteAntigravity: true,
+      unmuteSystemSounds: false,
+      unmuteMaster: false
+    }).catch(() => {});
+  }
 
   async function syncCdpTargets() {
     if (!probeSource) return;
@@ -1034,7 +1187,7 @@ async function runDaemon() {
       if (attached.has(wsUrl)) {
         const existing = attached.get(wsUrl);
         const alive = await existing.client
-          .evaluate("window.__agyNotifyProbe?.version === '1.5.0'")
+          .evaluate("window.__agyNotifyProbe?.version === '1.6.0'")
           .catch(() => false);
         if (alive) continue;
         existing.client.close();
@@ -1054,6 +1207,8 @@ async function runDaemon() {
             void handleDismiss(body);
           } else if (route === '/focus') {
             void handleFocus(body);
+          } else if (route === '/cache-sound') {
+            handleCacheSound(body);
           }
         } catch (err) {
           appendLog('WARN', `CDP binding dispatch failed: ${err?.message || err}`);

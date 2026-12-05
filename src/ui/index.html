@@ -34,6 +34,22 @@
 
     <div id="save-banner" class="save-banner hidden"></div>
 
+    <!-- Audio & Windows Notification Self-Check Banner -->
+    <section id="audio-check-card" class="audio-banner audio-banner-muted">
+      <div class="audio-banner-main">
+        <div class="audio-banner-title-row">
+          <span id="audio-check-badge" class="pill pill-muted">...</span>
+          <strong id="audio-check-title" data-i18n="audioCheckTitle"></strong>
+        </div>
+        <div id="audio-check-summary" class="hint"></div>
+        <ul id="audio-check-issues" class="audio-issues hidden"></ul>
+      </div>
+      <div class="audio-banner-actions">
+        <button id="btn-audio-recheck" class="btn btn-secondary" type="button" data-i18n="btnAudioRecheck"></button>
+        <button id="btn-audio-fix" class="btn btn-primary hidden" type="button" data-i18n="btnAudioFix"></button>
+      </div>
+    </section>
+
     <main class="grid">
       <!-- Interactive Toast Mode (Top Toggle) -->
       <section class="card card-full card-interactive">
@@ -46,7 +62,7 @@
         </div>
       </section>
 
-      <!-- Events -->
+      <!-- Core Trigger Events -->
       <section class="card">
         <h2 data-i18n="secEvents"></h2>
         <div class="row">
@@ -70,16 +86,9 @@
           </div>
           <label class="switch"><input type="checkbox" id="cfg-ev-error" /><span class="slider"></span></label>
         </div>
-        <div class="row">
-          <div>
-            <div class="label" data-i18n="evIgnoreSubagents"></div>
-            <div class="hint" data-i18n="evIgnoreSubagentsHint"></div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfg-ev-ignoreSubagents" /><span class="slider"></span></label>
-        </div>
       </section>
 
-      <!-- Sound & Quiet Policy -->
+      <!-- Core Local Notifications, Sound & Quick Test -->
       <section class="card">
         <h2 data-i18n="secLocal"></h2>
         <div class="row">
@@ -102,148 +111,187 @@
             <div class="hint" data-i18n="locQuietPolicyHint"></div>
           </div>
           <select id="cfg-loc-quietPolicy" class="select">
+            <option value="always" data-i18n-opt="qpAlways"></option>
             <option value="mute_active_conversation" data-i18n-opt="qpMuteActive"></option>
             <option value="background_only" data-i18n-opt="qpBackground"></option>
-            <option value="always" data-i18n-opt="qpAlways"></option>
           </select>
         </div>
-        <div class="row">
-          <div>
-            <div class="label" data-i18n="locAutoDismissMode"></div>
-            <div class="hint" data-i18n="locAutoDismissModeHint"></div>
-          </div>
-          <div class="inline-controls">
-            <select id="cfg-loc-autoDismissMode" class="select">
-              <option value="both" data-i18n-opt="adBoth"></option>
-              <option value="on_focus" data-i18n-opt="adOnFocus"></option>
-              <option value="timed" data-i18n-opt="adTimed"></option>
-            </select>
-            <input type="number" id="cfg-loc-autoDismissSeconds" min="2" max="120" class="input-num" />
-            <span class="unit">s</span>
-          </div>
-        </div>
-        <div class="row">
-          <div>
-            <div class="label" data-i18n="locDismissOnFocus"></div>
-            <div class="hint" data-i18n="locDismissOnFocusHint"></div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfg-loc-dismissOnFocus" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="label" data-i18n="locTitleBadge"></div>
-            <div class="hint" data-i18n="locTitleBadgeHint"></div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfg-loc-titleBadge" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="label" data-i18n="locSuppressDup"></div>
-            <div class="hint" data-i18n="locSuppressDupHint"></div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfg-loc-suppressBuiltinDuplicates" /><span class="slider"></span></label>
-        </div>
-      </section>
-
-      <!-- Privacy & Actions -->
-      <section class="card">
-        <h2 data-i18n="secPrivacy"></h2>
-        <div class="row">
-          <div>
-            <div class="label" data-i18n="privLocal"></div>
-            <div class="hint" data-i18n="privLocalHint"></div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfg-priv-hideLocalDetails" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="label" data-i18n="privExternal"></div>
-            <div class="hint" data-i18n="privExternalHint"></div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfg-priv-hideExternalDetails" /><span class="slider"></span></label>
-        </div>
         <div class="actions-bar">
-          <button id="btn-test-local" class="btn btn-primary" data-i18n="btnTestLocal"></button>
-          <button id="btn-dismiss-all" class="btn btn-secondary" data-i18n="btnDismissAll"></button>
+          <button id="btn-test-local" class="btn btn-primary" type="button" data-i18n="btnTestLocal"></button>
+          <button id="btn-dismiss-all" class="btn btn-secondary" type="button" data-i18n="btnDismissAll"></button>
         </div>
         <div id="local-test-result" class="test-result hidden"></div>
       </section>
 
-      <!-- External Webhooks -->
-      <section class="card">
-        <div class="card-head">
-          <h2 data-i18n="secExternal"></h2>
-          <label class="switch"><input type="checkbox" id="cfg-ext-enabled" /><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div>
-            <div class="label" data-i18n="extRespectQuiet"></div>
-            <div class="hint" data-i18n="extRespectQuietHint"></div>
+      <!-- Collapsible: Advanced Local & Privacy Settings -->
+      <details id="sec-advanced" class="card card-full collapsible">
+        <summary class="collapse-summary">
+          <div class="collapse-title">
+            <span class="chevron" aria-hidden="true">▸</span>
+            <h2 data-i18n="secAdvanced"></h2>
           </div>
-          <label class="switch"><input type="checkbox" id="cfg-ext-respectQuietPolicy" /><span class="slider"></span></label>
+          <span id="adv-summary-badge" class="pill pill-muted"></span>
+        </summary>
+        <div class="collapse-body">
+          <div class="row">
+            <div>
+              <div class="label" data-i18n="evIgnoreSubagents"></div>
+              <div class="hint" data-i18n="evIgnoreSubagentsHint"></div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfg-ev-ignoreSubagents" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div>
+              <div class="label" data-i18n="locAutoDismissMode"></div>
+              <div class="hint" data-i18n="locAutoDismissModeHint"></div>
+            </div>
+            <div class="inline-controls">
+              <select id="cfg-loc-autoDismissMode" class="select">
+                <option value="both" data-i18n-opt="adBoth"></option>
+                <option value="on_focus" data-i18n-opt="adOnFocus"></option>
+                <option value="timed" data-i18n-opt="adTimed"></option>
+              </select>
+              <input type="number" id="cfg-loc-autoDismissSeconds" min="2" max="120" class="input-num" />
+              <span class="unit">s</span>
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <div class="label" data-i18n="locDismissOnFocus"></div>
+              <div class="hint" data-i18n="locDismissOnFocusHint"></div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfg-loc-dismissOnFocus" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div>
+              <div class="label" data-i18n="locTitleBadge"></div>
+              <div class="hint" data-i18n="locTitleBadgeHint"></div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfg-loc-titleBadge" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div>
+              <div class="label" data-i18n="locSuppressDup"></div>
+              <div class="hint" data-i18n="locSuppressDupHint"></div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfg-loc-suppressBuiltinDuplicates" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div>
+              <div class="label" data-i18n="privLocal"></div>
+              <div class="hint" data-i18n="privLocalHint"></div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfg-priv-hideLocalDetails" /><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div>
+              <div class="label" data-i18n="privExternal"></div>
+              <div class="hint" data-i18n="privExternalHint"></div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfg-priv-hideExternalDetails" /><span class="slider"></span></label>
+          </div>
         </div>
-        <div class="chip-group">
-          <label class="chip"><input type="checkbox" id="cfg-ext-ev-needsYou" /> <span data-i18n="evNeedsYouShort"></span></label>
-          <label class="chip"><input type="checkbox" id="cfg-ext-ev-replyFinished" /> <span data-i18n="evReplyFinishedShort"></span></label>
-          <label class="chip"><input type="checkbox" id="cfg-ext-ev-error" /> <span data-i18n="evErrorShort"></span></label>
-        </div>
+      </details>
 
-        <div class="subcard">
-          <div class="subcard-head">
-            <strong>Discord Webhook</strong>
-            <label class="switch"><input type="checkbox" id="cfg-ext-discord-enabled" /><span class="slider"></span></label>
+      <!-- Collapsible: External Webhooks -->
+      <details id="sec-external" class="card card-full collapsible">
+        <summary class="collapse-summary">
+          <div class="collapse-title">
+            <span class="chevron" aria-hidden="true">▸</span>
+            <h2 data-i18n="secExternal"></h2>
           </div>
-          <input type="url" id="cfg-ext-discord-webhookUrl" class="input" placeholder="https://discord.com/api/webhooks/..." />
-        </div>
+          <div class="collapse-actions">
+            <span id="ext-summary-badge" class="pill pill-muted"></span>
+            <label class="switch"><input type="checkbox" id="cfg-ext-enabled" /><span class="slider"></span></label>
+          </div>
+        </summary>
+        <div class="collapse-body">
+          <div class="row">
+            <div>
+              <div class="label" data-i18n="extRespectQuiet"></div>
+              <div class="hint" data-i18n="extRespectQuietHint"></div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfg-ext-respectQuietPolicy" /><span class="slider"></span></label>
+          </div>
+          <div class="chip-group">
+            <label class="chip"><input type="checkbox" id="cfg-ext-ev-needsYou" /> <span data-i18n="evNeedsYouShort"></span></label>
+            <label class="chip"><input type="checkbox" id="cfg-ext-ev-replyFinished" /> <span data-i18n="evReplyFinishedShort"></span></label>
+            <label class="chip"><input type="checkbox" id="cfg-ext-ev-error" /> <span data-i18n="evErrorShort"></span></label>
+          </div>
 
-        <div class="subcard">
-          <div class="subcard-head">
-            <strong>Bark (iOS)</strong>
-            <label class="switch"><input type="checkbox" id="cfg-ext-bark-enabled" /><span class="slider"></span></label>
+          <div class="subcard" data-channel="discord">
+            <div class="subcard-head">
+              <strong>Discord Webhook</strong>
+              <label class="switch"><input type="checkbox" id="cfg-ext-discord-enabled" /><span class="slider"></span></label>
+            </div>
+            <div class="subcard-body">
+              <input type="url" id="cfg-ext-discord-webhookUrl" class="input" placeholder="https://discord.com/api/webhooks/..." />
+            </div>
           </div>
-          <div class="field-grid">
-            <input type="url" id="cfg-ext-bark-serverUrl" class="input" placeholder="https://api.day.app" />
-            <input type="text" id="cfg-ext-bark-deviceKey" class="input" placeholder="Device Key" />
-          </div>
-        </div>
 
-        <div class="subcard">
-          <div class="subcard-head">
-            <strong>Gotify</strong>
-            <label class="switch"><input type="checkbox" id="cfg-ext-gotify-enabled" /><span class="slider"></span></label>
+          <div class="subcard" data-channel="bark">
+            <div class="subcard-head">
+              <strong>Bark (iOS)</strong>
+              <label class="switch"><input type="checkbox" id="cfg-ext-bark-enabled" /><span class="slider"></span></label>
+            </div>
+            <div class="subcard-body">
+              <div class="field-grid">
+                <input type="url" id="cfg-ext-bark-serverUrl" class="input" placeholder="https://api.day.app" />
+                <input type="text" id="cfg-ext-bark-deviceKey" class="input" placeholder="Device Key" />
+              </div>
+            </div>
           </div>
-          <div class="field-grid">
-            <input type="url" id="cfg-ext-gotify-serverUrl" class="input" placeholder="https://gotify.example.com" />
-            <input type="text" id="cfg-ext-gotify-token" class="input" placeholder="App Token" />
-          </div>
-        </div>
 
-        <div class="subcard">
-          <div class="subcard-head">
-            <strong data-i18n="customWebhook"></strong>
-            <label class="switch"><input type="checkbox" id="cfg-ext-webhook-enabled" /><span class="slider"></span></label>
+          <div class="subcard" data-channel="gotify">
+            <div class="subcard-head">
+              <strong>Gotify</strong>
+              <label class="switch"><input type="checkbox" id="cfg-ext-gotify-enabled" /><span class="slider"></span></label>
+            </div>
+            <div class="subcard-body">
+              <div class="field-grid">
+                <input type="url" id="cfg-ext-gotify-serverUrl" class="input" placeholder="https://gotify.example.com" />
+                <input type="text" id="cfg-ext-gotify-token" class="input" placeholder="App Token" />
+              </div>
+            </div>
           </div>
-          <input type="url" id="cfg-ext-webhook-url" class="input" placeholder="https://example.com/hook" />
-          <div class="field-grid" style="margin-top:6px;">
-            <input type="text" id="cfg-ext-webhook-secretHeader" class="input" placeholder="Header (e.g. Authorization)" />
-            <input type="password" id="cfg-ext-webhook-secretValue" class="input" placeholder="Header Value" />
+
+          <div class="subcard" data-channel="webhook">
+            <div class="subcard-head">
+              <strong data-i18n="customWebhook"></strong>
+              <label class="switch"><input type="checkbox" id="cfg-ext-webhook-enabled" /><span class="slider"></span></label>
+            </div>
+            <div class="subcard-body">
+              <input type="url" id="cfg-ext-webhook-url" class="input" placeholder="https://example.com/hook" />
+              <div class="field-grid" style="margin-top:6px;">
+                <input type="text" id="cfg-ext-webhook-secretHeader" class="input" placeholder="Header (e.g. Authorization)" />
+                <input type="password" id="cfg-ext-webhook-secretValue" class="input" placeholder="Header Value" />
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div class="actions-bar">
-          <button id="btn-test-external" class="btn btn-primary" data-i18n="btnTestExternal"></button>
+          <div class="actions-bar">
+            <button id="btn-test-external" class="btn btn-primary" type="button" data-i18n="btnTestExternal"></button>
+          </div>
+          <div id="external-test-result" class="test-result hidden"></div>
         </div>
-        <div id="external-test-result" class="test-result hidden"></div>
-      </section>
+      </details>
 
-      <!-- Recent History -->
-      <section class="card card-full">
-        <div class="card-head">
-          <h2 data-i18n="secHistory"></h2>
-          <button id="btn-clear-history" class="btn btn-ghost" data-i18n="btnClearHistory"></button>
+      <!-- Collapsible: Recent History -->
+      <details id="sec-history" class="card card-full collapsible">
+        <summary class="collapse-summary">
+          <div class="collapse-title">
+            <span class="chevron" aria-hidden="true">▸</span>
+            <h2 data-i18n="secHistory"></h2>
+          </div>
+          <div class="collapse-actions">
+            <span id="hist-summary-badge" class="pill pill-muted">0</span>
+            <button id="btn-clear-history" class="btn btn-ghost" type="button" data-i18n="btnClearHistory"></button>
+          </div>
+        </summary>
+        <div class="collapse-body">
+          <div id="history-list" class="history-list"></div>
         </div>
-        <div id="history-list" class="history-list"></div>
-      </section>
+      </details>
     </main>
   </div>
   <script type="module">__INLINED_JS__</script>

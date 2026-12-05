@@ -4,12 +4,41 @@ import {
   applyHostStyleVariables
 } from '@modelcontextprotocol/ext-apps';
 
+const UI_SECTIONS_STORAGE_KEY = 'agy_notify_ui_sections_v1';
+
 const UI_STRINGS = {
   'zh-CN': {
     subtitle: '智能体审批、提问、回复完成与外部推送提醒（使用 Antigravity 默认音效）',
     statusCdp: 'CDP 混合模式已连接',
     statusFallback: 'Hooks 降级模式（未检测到 CDP）',
     saved: '设置已自动保存',
+    audioCheckTitle: '声音与通知环境自检',
+    audioCheckBadgeOk: '正常',
+    audioCheckBadgeBypass: '独立音轨已就绪',
+    audioCheckBadgeWarn: '需要修复',
+    audioCheckBadgeOff: '非 Windows / 离线',
+    audioCheckBadgeStale: '需重载插件',
+    audioCheckOk: 'Windows 通知开关、Antigravity 进程音量与提醒声音均正常，无需手动调整。',
+    audioCheckBypass:
+      '检测到 Windows「系统声音」处于静音/零音量，插件已自动启用独立音轨播报（不影响你的编曲静音设置）。',
+    audioCheckWarn: '检测到以下项可能影响弹窗或提示音：',
+    audioCheckOffline: '守护进程未连接或当前非 Windows 系统，仅在 Windows 桌面环境下执行音量与通知自检。',
+    audioCheckStale: '插件 MCP 服务仍是旧版本进程，请在 Antigravity 中重载插件（或重启 Antigravity）后再点「重新检测」。',
+    audioCheckError: '声音自检调用失败：{error}',
+    audioChecking: '正在检测系统声音与通知设置…',
+    audioFixing: '正在自动修复…',
+    audioFixed: '已完成自动修复。',
+    btnAudioRecheck: '重新检测',
+    btnAudioFix: '一键修复 / 解除静音',
+    issue_master_muted: 'Windows 主音量已被静音',
+    issue_master_volume_zero: 'Windows 主音量为 0%',
+    issue_system_sounds_muted: 'Windows 音量合成器「系统声音」已静音（独立音轨已自动绕过，点一键修复可解除）',
+    issue_system_sounds_volume_zero: 'Windows「系统声音」音量为 0%（独立音轨已自动绕过）',
+    issue_antigravity_session_muted: 'Antigravity 进程在音量合成器中被静音',
+    issue_antigravity_session_volume_zero: 'Antigravity 进程音量为 0%',
+    issue_global_toast_disabled: 'Windows 系统通知总开关被关闭',
+    issue_app_notifications_disabled: 'Windows 中 Antigravity 通知权限被关闭',
+    issue_app_sound_disabled: 'Windows 中 Antigravity「允许通知播放声音」未开启',
     secEvents: '提醒事件',
     evNeedsYou: '需要你操作（审批 / 方案确认 / 提问）',
     evNeedsYouHint: '工具审批弹窗、Artifact 方案确认或提问等待输入时立即提醒',
@@ -19,30 +48,31 @@ const UI_STRINGS = {
     evErrorHint: '执行报错或触达最大轮次 / Token 上限时提醒',
     evIgnoreSubagents: '忽略子代理内部步骤',
     evIgnoreSubagentsHint: '仅在主对话需要你或结束时提醒，避免子任务刷屏',
-    secLocal: '本地通知与默认音效',
+    secLocal: '本地通知与声音',
+    secAdvanced: '进阶本地与隐私设置',
     locInteractiveToast: '交互式桌面通知（点击跳回 / 回复输入框 / 允许一次与拒绝）',
-    locInteractiveToastHint: '提示：需先在 Antigravity 客户端「Settings → Notifications」中关闭「Enable notifications for agent」才可使用（避免出现两个弹窗）；关闭此开关则回退为复用客户端自带弹窗。',
+    locInteractiveToastHint:
+      '开启后直接由插件弹出可点击跳回、可回复和审批的卡片；建议在客户端 Settings → Notifications 关闭 Enable notifications for agent 避免双弹窗。',
     locEnabled: '启用本地桌面通知',
     locEnabledHint: '支持点击通知唤起窗口，并自动跳转到对应会话',
-    sndEnabled: '播放 Antigravity 默认提示音',
-    sndEnabledHint: '复用系统与客户端默认提示音；关闭则静音弹窗',
-    locQuietPolicy: '防骚扰时机',
-    locQuietPolicyHint: '控制何时静默、何时弹出桌面通知',
-    qpMuteActive: '仅当前对话静默（推荐）',
+    sndEnabled: '播放提醒提示音',
+    sndEnabledHint: '优先复用 Antigravity 内置音效，失败时自动走独立音轨兜底',
+    locQuietPolicy: '提醒时机',
+    locQuietPolicyHint: '控制反重力页面打开时是否同样提醒',
+    qpAlways: '总是提醒（含页面打开时，推荐）',
+    qpMuteActive: '仅当前对话静默',
     qpBackground: '仅后台窗口时提醒',
-    qpAlways: '总是提醒',
     locAutoDismissMode: '自动收起策略',
     locAutoDismissModeHint: '定时自动消失或切回窗口后自动关闭',
     adBoth: '定时 + 切回立刻收起',
     adOnFocus: '仅切回后收起',
     adTimed: '仅定时自动消失',
-    locDismissOnFocus: '切回页面立刻收起残留通知',
-    locDismissOnFocusHint: '切回 Antigravity 或切换回目标会话时自动清除旧通知',
+    locDismissOnFocus: '后台切回页面收起残留通知',
+    locDismissOnFocusHint: '从其他窗口切回 Antigravity 时自动清除旧通知',
     locTitleBadge: '窗口标题状态标记',
     locTitleBadgeHint: '在窗口标题前缀显示「需要你·」「完成·」「出错·」',
     locSuppressDup: '抑制官方重复完成提示',
     locSuppressDupHint: '避免与 Antigravity 自带完成通知同时发声或重复弹窗',
-    secPrivacy: '隐私保护与本地测试',
     privLocal: '本地通知隐藏细节',
     privLocalHint: '开启后桌面通知仅显示状态与会话名，隐藏命令/提问/回复摘要',
     privExternal: '外部推送隐藏细节',
@@ -52,6 +82,12 @@ const UI_STRINGS = {
     secExternal: '外部通知转发 (Webhook)',
     extRespectQuiet: '遵循本地防骚扰策略',
     extRespectQuietHint: '关闭后即使窗口在前台也会始终向外转发提醒',
+    extOff: '未启用',
+    extActiveCount: '已启用 · {n} 通道',
+    advSummary: '{sec}s · 标题标记{badge}',
+    onText: '开',
+    offText: '关',
+    histCount: '{n} 条',
     evNeedsYouShort: '需要操作',
     evReplyFinishedShort: '回复完成',
     evErrorShort: '异常中断',
@@ -70,6 +106,33 @@ const UI_STRINGS = {
     statusCdp: 'CDP Hybrid Connected',
     statusFallback: 'Hooks Fallback (No CDP)',
     saved: 'Settings saved',
+    audioCheckTitle: 'Audio & Notification Self-Check',
+    audioCheckBadgeOk: 'Healthy',
+    audioCheckBadgeBypass: 'Independent Audio Ready',
+    audioCheckBadgeWarn: 'Action Needed',
+    audioCheckBadgeOff: 'Offline / Non-Win32',
+    audioCheckBadgeStale: 'Reload Required',
+    audioCheckOk: 'Windows notification switches, Antigravity audio, and sounds are all healthy.',
+    audioCheckBypass:
+      'Windows "System Sounds" is muted/0%, so independent audio track playback is active automatically.',
+    audioCheckWarn: 'Issues detected that may block popups or sounds:',
+    audioCheckOffline: 'Daemon offline or non-Windows platform; Windows mixer/toast checks run on Windows desktop.',
+    audioCheckStale: 'MCP server is still running an older version. Reload plugins or restart Antigravity, then click Re-check.',
+    audioCheckError: 'Audio check failed: {error}',
+    audioChecking: 'Checking Windows audio & notification settings…',
+    audioFixing: 'Applying fixes…',
+    audioFixed: 'Audio & notification settings updated.',
+    btnAudioRecheck: 'Re-check',
+    btnAudioFix: 'One-Click Fix / Unmute',
+    issue_master_muted: 'Windows master output is muted',
+    issue_master_volume_zero: 'Windows master volume is 0%',
+    issue_system_sounds_muted: 'Windows "System Sounds" is muted (bypassed automatically; click Fix to unmute)',
+    issue_system_sounds_volume_zero: 'Windows "System Sounds" volume is 0% (bypassed automatically)',
+    issue_antigravity_session_muted: 'Antigravity audio session is muted in Volume Mixer',
+    issue_antigravity_session_volume_zero: 'Antigravity audio session volume is 0%',
+    issue_global_toast_disabled: 'Windows global notifications (ToastEnabled) are turned off',
+    issue_app_notifications_disabled: 'Windows notifications for Antigravity are disabled',
+    issue_app_sound_disabled: 'Windows "Allow notifications to play sounds" for Antigravity is off',
     secEvents: 'Trigger Events',
     evNeedsYou: 'Needs You (Approval / Plan / Question)',
     evNeedsYouHint: 'Alert immediately on permission prompts, plan review, or questions',
@@ -79,30 +142,31 @@ const UI_STRINGS = {
     evErrorHint: 'Alert when a run stops due to an error or token/turn limit',
     evIgnoreSubagents: 'Ignore Subagent Internal Steps',
     evIgnoreSubagentsHint: 'Avoid noisy alerts from nested subagents',
-    secLocal: 'Local Alerts & Default Sound',
+    secLocal: 'Local Alerts & Sound',
+    secAdvanced: 'Advanced Local & Privacy Settings',
     locInteractiveToast: 'Interactive Desktop Toast (Click-to-Focus / Quick Reply / Allow Once & Reject)',
-    locInteractiveToastHint: 'Note: Turn off "Enable notifications for agent" in Antigravity Settings → Notifications to use without duplicate popups; switch off to reuse Antigravity built-in popups.',
+    locInteractiveToastHint:
+      'Interactive cards with focus jump, reply box, and approval buttons; turn off "Enable notifications for agent" in Antigravity Settings → Notifications to avoid duplicates.',
     locEnabled: 'Enable Desktop Notifications',
     locEnabledHint: 'Click any notification to restore Antigravity and open the chat',
-    sndEnabled: 'Play Antigravity Default Sound',
-    sndEnabledHint: 'Uses native Antigravity/OS default sound; disable to mute',
-    locQuietPolicy: 'Anti-Disturb Quiet Policy',
-    locQuietPolicyHint: 'Control when local desktop notifications are suppressed',
-    qpMuteActive: 'Mute Active Chat Only (Recommended)',
+    sndEnabled: 'Play Notification Sound',
+    sndEnabledHint: 'Uses native Antigravity chime with independent audio track fallback',
+    locQuietPolicy: 'Notify Timing',
+    locQuietPolicyHint: 'Control whether alerts fire while Antigravity is open',
+    qpAlways: 'Always Notify (incl. when open, Recommended)',
+    qpMuteActive: 'Mute Active Chat Only',
     qpBackground: 'Background Window Only',
-    qpAlways: 'Always Notify',
     locAutoDismissMode: 'Auto-Dismiss Mode',
     locAutoDismissModeHint: 'Dismiss on timeout and/or when returning to the window',
     adBoth: 'Timed + Dismiss on Focus',
     adOnFocus: 'Dismiss on Focus Only',
     adTimed: 'Timed Only',
-    locDismissOnFocus: 'Dismiss Stale Notifications on Focus',
-    locDismissOnFocusHint: 'Automatically clear pending toasts when switching back to Antigravity',
+    locDismissOnFocus: 'Dismiss Stale Toasts on Return',
+    locDismissOnFocusHint: 'Automatically clear old toasts when switching back to Antigravity',
     locTitleBadge: 'Window Title Status Badge',
     locTitleBadgeHint: 'Prefix window title with "Needs you · ", "Done · ", or "Error · "',
     locSuppressDup: 'Suppress Duplicate Built-in Alerts',
     locSuppressDupHint: 'Prevent double chimes with Antigravity built-in completion notifications',
-    secPrivacy: 'Privacy & Local Test',
     privLocal: 'Hide Local Notification Details',
     privLocalHint: 'Show only status and conversation title on desktop toasts',
     privExternal: 'Hide External Push Details',
@@ -112,6 +176,12 @@ const UI_STRINGS = {
     secExternal: 'External Forwarding (Webhooks)',
     extRespectQuiet: 'Respect Local Quiet Policy',
     extRespectQuietHint: 'Turn off to always forward externally even when Antigravity is focused',
+    extOff: 'Off',
+    extActiveCount: 'Enabled · {n} active',
+    advSummary: '{sec}s · Badge {badge}',
+    onText: 'On',
+    offText: 'Off',
+    histCount: '{n}',
     evNeedsYouShort: 'Needs You',
     evReplyFinishedShort: 'Reply Finished',
     evErrorShort: 'Error',
@@ -129,6 +199,7 @@ const UI_STRINGS = {
 
 let currentConfig = null;
 let currentBridgeStatus = { cdpConnected: false };
+let currentAudioStatus = null;
 let currentHistory = [];
 let saveTimer = null;
 
@@ -147,6 +218,135 @@ function uiT(key, vars = {}) {
   return str;
 }
 
+function restoreCollapsibleState() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(UI_SECTIONS_STORAGE_KEY) || '{}') || {};
+  } catch {
+    saved = {};
+  }
+  ['sec-advanced', 'sec-external', 'sec-history'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.open = Boolean(saved[id]);
+    el.addEventListener('toggle', () => {
+      try {
+        const cur = JSON.parse(localStorage.getItem(UI_SECTIONS_STORAGE_KEY) || '{}') || {};
+        cur[id] = el.open;
+        localStorage.setItem(UI_SECTIONS_STORAGE_KEY, JSON.stringify(cur));
+      } catch {
+        // Ignore storage restrictions
+      }
+    });
+  });
+}
+
+function syncSubcardVisibility() {
+  document.querySelectorAll('.subcard[data-channel]').forEach((card) => {
+    const toggle = card.querySelector('.subcard-head input[type="checkbox"]');
+    card.classList.toggle('is-collapsed', Boolean(toggle && !toggle.checked));
+  });
+}
+
+function renderSummaryBadges() {
+  const advBadge = document.getElementById('adv-summary-badge');
+  if (advBadge && currentConfig) {
+    advBadge.textContent = uiT('advSummary', {
+      sec: currentConfig.local?.autoDismissSeconds ?? 10,
+      badge: currentConfig.local?.titleBadge !== false ? uiT('onText') : uiT('offText')
+    });
+  }
+
+  const extBadge = document.getElementById('ext-summary-badge');
+  if (extBadge && currentConfig) {
+    const ext = currentConfig.external || {};
+    if (!ext.enabled) {
+      extBadge.textContent = uiT('extOff');
+      extBadge.className = 'pill pill-muted';
+    } else {
+      const activeCount = ['discord', 'bark', 'gotify', 'webhook'].filter((k) => ext[k]?.enabled).length;
+      extBadge.textContent = uiT('extActiveCount', { n: activeCount });
+      extBadge.className = 'pill pill-ok';
+    }
+  }
+
+  const histBadge = document.getElementById('hist-summary-badge');
+  if (histBadge) {
+    histBadge.textContent = uiT('histCount', { n: Array.isArray(currentHistory) ? currentHistory.length : 0 });
+  }
+}
+
+function renderAudioStatus() {
+  const card = document.getElementById('audio-check-card');
+  const badge = document.getElementById('audio-check-badge');
+  const summary = document.getElementById('audio-check-summary');
+  const list = document.getElementById('audio-check-issues');
+  const fixBtn = document.getElementById('btn-audio-fix');
+  if (!card || !badge || !summary || !list || !fixBtn) return;
+
+  list.innerHTML = '';
+  const st = currentAudioStatus;
+  if (st?.staleMcp) {
+    card.className = 'audio-banner audio-banner-warn';
+    badge.className = 'pill pill-warn';
+    badge.textContent = uiT('audioCheckBadgeStale');
+    summary.textContent = uiT('audioCheckStale');
+    list.classList.add('hidden');
+    fixBtn.classList.add('hidden');
+    return;
+  }
+  if (!st || st.supported === false || st.ok === false) {
+    if (st && st.ok === false && st.error && !st.bridgeOffline) {
+      card.className = 'audio-banner audio-banner-warn';
+      badge.className = 'pill pill-warn';
+      badge.textContent = uiT('audioCheckBadgeWarn');
+      summary.textContent = uiT('audioCheckError', { error: st.error });
+    } else {
+      card.className = 'audio-banner audio-banner-muted';
+      badge.className = 'pill pill-muted';
+      badge.textContent = uiT('audioCheckBadgeOff');
+      summary.textContent = uiT('audioCheckOffline');
+    }
+    list.classList.add('hidden');
+    fixBtn.classList.add('hidden');
+    return;
+  }
+
+  const issues = Array.isArray(st.issues) ? st.issues : [];
+  const blocking = issues.filter((i) => i?.severity === 'blocking');
+  const sysMuted = issues.some(
+    (i) => i?.code === 'system_sounds_muted' || i?.code === 'system_sounds_volume_zero'
+  );
+
+  if (blocking.length > 0) {
+    card.className = 'audio-banner audio-banner-warn';
+    badge.className = 'pill pill-warn';
+    badge.textContent = uiT('audioCheckBadgeWarn');
+    summary.textContent = uiT('audioCheckWarn');
+    issues.forEach((issue) => {
+      const li = document.createElement('li');
+      li.textContent = uiT(`issue_${issue.code}`) || issue.message || issue.code;
+      list.appendChild(li);
+    });
+    list.classList.remove('hidden');
+    fixBtn.classList.remove('hidden');
+  } else if (sysMuted) {
+    card.className = 'audio-banner audio-banner-ok';
+    badge.className = 'pill pill-ok';
+    badge.textContent = uiT('audioCheckBadgeBypass');
+    summary.textContent = uiT('audioCheckBypass');
+    list.classList.add('hidden');
+    fixBtn.classList.remove('hidden');
+  } else {
+    card.className = 'audio-banner audio-banner-ok';
+    badge.className = 'pill pill-ok';
+    badge.textContent = uiT('audioCheckBadgeOk');
+    summary.textContent = uiT('audioCheckOk');
+    list.classList.add('hidden');
+    fixBtn.classList.add('hidden');
+  }
+}
+
 function applyI18n() {
   document.getElementById('ui-subtitle').textContent = uiT('subtitle');
   document.querySelectorAll('[data-i18n]').forEach((el) => {
@@ -163,6 +363,8 @@ function applyI18n() {
     pill.textContent = uiT('statusFallback');
     pill.className = 'pill pill-warn';
   }
+  renderSummaryBadges();
+  renderAudioStatus();
   renderHistory();
 }
 
@@ -252,6 +454,7 @@ function bindConfigToDom(cfg) {
   setVal('cfg-ext-webhook-secretHeader', cfg.external?.webhook?.secretHeader);
   setVal('cfg-ext-webhook-secretValue', cfg.external?.webhook?.secretValue);
 
+  syncSubcardVisibility();
   applyI18n();
 }
 
@@ -260,6 +463,7 @@ function readConfigFromDom() {
   const val = (id) => String(document.getElementById(id)?.value ?? '').trim();
   return {
     ...(currentConfig || {}),
+    version: 2,
     enabled: checked('cfg-enabled'),
     language: val('lang-select') || 'auto',
     events: {
@@ -320,21 +524,27 @@ function readConfigFromDom() {
   };
 }
 
-function showSavedBanner() {
+function showSavedBanner(msgKey = 'saved') {
   const banner = document.getElementById('save-banner');
-  banner.textContent = uiT('saved');
+  banner.textContent = uiT(msgKey);
   banner.classList.remove('hidden');
   setTimeout(() => banner.classList.add('hidden'), 1800);
 }
 
-const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.1';
+const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.2';
 const app = new App({ name: 'Notify Me', version: APP_VERSION }, {});
 
 function applyStatePayload(payload) {
   if (!payload || typeof payload !== 'object') return;
   if (payload.bridgeStatus) currentBridgeStatus = payload.bridgeStatus;
+  if ('audioStatus' in payload) {
+    currentAudioStatus = payload.audioStatus;
+  } else if (payload.config) {
+    currentAudioStatus = { ok: false, staleMcp: true };
+  }
   if (Array.isArray(payload.history)) currentHistory = payload.history;
   if (payload.config) bindConfigToDom(payload.config);
+  else applyI18n();
 }
 
 app.ontoolresult = (result) => {
@@ -351,6 +561,7 @@ app.onhostcontextchanged = (ctx) => {
 async function persistConfig() {
   const next = readConfigFromDom();
   currentConfig = next;
+  syncSubcardVisibility();
   applyI18n();
   const res = await app.callServerTool({
     name: 'agy_notify_save_config',
@@ -358,6 +569,7 @@ async function persistConfig() {
   });
   if (res?.structuredContent?.config) {
     currentConfig = res.structuredContent.config;
+    renderSummaryBadges();
   }
   showSavedBanner();
 }
@@ -369,28 +581,124 @@ function scheduleSave(delayMs = 250) {
   }, delayMs);
 }
 
+restoreCollapsibleState();
+
+document.querySelectorAll('.collapse-summary .switch, .collapse-summary button').forEach((el) => {
+  el.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+});
+
 document.querySelectorAll('input, select').forEach((el) => {
   const isText = el.type === 'text' || el.type === 'url' || el.type === 'password' || el.type === 'number';
   el.addEventListener(isText ? 'input' : 'change', () => {
+    syncSubcardVisibility();
     scheduleSave(isText ? 450 : 60);
   });
+});
+
+function extractToolErrorMessage(res, err) {
+  if (err?.message) return String(err.message);
+  if (Array.isArray(res?.content)) {
+    const txt = res.content.map((c) => c?.text || '').filter(Boolean).join(' ').trim();
+    if (txt) return txt;
+  }
+  return 'unknown_error';
+}
+
+function isUnknownToolError(msg) {
+  return /not found|unknown tool|unsupported|method not found/i.test(String(msg || ''));
+}
+
+document.getElementById('btn-audio-recheck').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-audio-recheck');
+  const summary = document.getElementById('audio-check-summary');
+  if (btn) btn.disabled = true;
+  if (summary) summary.textContent = uiT('audioChecking');
+  try {
+    const res = await app.callServerTool({ name: 'agy_notify_check_audio', arguments: {} });
+    if (res?.isError || !res?.structuredContent) {
+      const msg = extractToolErrorMessage(res, null);
+      currentAudioStatus = isUnknownToolError(msg)
+        ? { ok: false, staleMcp: true }
+        : { ok: false, error: msg };
+    } else {
+      currentAudioStatus = res.structuredContent;
+    }
+  } catch (err) {
+    const msg = extractToolErrorMessage(null, err);
+    currentAudioStatus = isUnknownToolError(msg)
+      ? { ok: false, staleMcp: true }
+      : { ok: false, error: msg };
+  } finally {
+    if (btn) btn.disabled = false;
+    renderAudioStatus();
+  }
+});
+
+document.getElementById('btn-audio-fix').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-audio-fix');
+  const summary = document.getElementById('audio-check-summary');
+  if (btn) btn.disabled = true;
+  if (summary) summary.textContent = uiT('audioFixing');
+  try {
+    const res = await app.callServerTool({
+      name: 'agy_notify_fix_audio',
+      arguments: {
+        fixNotifications: true,
+        unmuteAntigravity: true,
+        unmuteSystemSounds: true,
+        unmuteMaster: true
+      }
+    });
+    if (res?.isError || !res?.structuredContent) {
+      const msg = extractToolErrorMessage(res, null);
+      currentAudioStatus = isUnknownToolError(msg)
+        ? { ok: false, staleMcp: true }
+        : { ok: false, error: msg };
+    } else if (res.structuredContent.status) {
+      currentAudioStatus = res.structuredContent.status;
+      showSavedBanner('audioFixed');
+    } else if (res.structuredContent.ok === false) {
+      currentAudioStatus = {
+        ok: false,
+        error: res.structuredContent.error || 'audio_fix_failed'
+      };
+    }
+  } catch (err) {
+    const msg = extractToolErrorMessage(null, err);
+    currentAudioStatus = isUnknownToolError(msg)
+      ? { ok: false, staleMcp: true }
+      : { ok: false, error: msg };
+  } finally {
+    if (btn) btn.disabled = false;
+    renderAudioStatus();
+  }
 });
 
 document.getElementById('btn-test-local').addEventListener('click', async () => {
   const out = document.getElementById('local-test-result');
   out.textContent = uiT('testing');
   out.classList.remove('hidden');
-  const res = await app.callServerTool({ name: 'agy_notify_test_local', arguments: {} });
-  const sc = res?.structuredContent || {};
-  out.textContent = sc.ok
-    ? uiT('testLocalOk', { transport: sc.transport || 'os' })
-    : uiT('testLocalFail', { error: sc.error || 'unknown' });
+  try {
+    const res = await app.callServerTool({ name: 'agy_notify_test_local', arguments: {} });
+    const sc = res?.structuredContent || {};
+    out.textContent = sc.ok
+      ? uiT('testLocalOk', { transport: sc.transport || 'os' })
+      : uiT('testLocalFail', { error: sc.error || extractToolErrorMessage(res, null) });
+  } catch (err) {
+    out.textContent = uiT('testLocalFail', { error: extractToolErrorMessage(null, err) });
+  }
 });
 
 document.getElementById('btn-dismiss-all').addEventListener('click', async () => {
   const out = document.getElementById('local-test-result');
-  await app.callServerTool({ name: 'agy_notify_dismiss_all', arguments: {} });
-  out.textContent = uiT('dismissed');
+  try {
+    await app.callServerTool({ name: 'agy_notify_dismiss_all', arguments: {} });
+    out.textContent = uiT('dismissed');
+  } catch (err) {
+    out.textContent = extractToolErrorMessage(null, err);
+  }
   out.classList.remove('hidden');
 });
 
@@ -398,21 +706,26 @@ document.getElementById('btn-test-external').addEventListener('click', async () 
   const out = document.getElementById('external-test-result');
   out.textContent = uiT('testing');
   out.classList.remove('hidden');
-  await persistConfig();
-  const res = await app.callServerTool({ name: 'agy_notify_test_external', arguments: {} });
-  const sc = res?.structuredContent || {};
-  if (Array.isArray(sc.results) && sc.results.length > 0) {
-    out.textContent = sc.results
-      .map((r) => `${r.channel}: ${r.ok ? `OK (${r.status}, ${r.latencyMs}ms)` : `FAIL (${r.error})`}`)
-      .join('\n');
-  } else {
-    out.textContent = sc.message || 'Done';
+  try {
+    await persistConfig();
+    const res = await app.callServerTool({ name: 'agy_notify_test_external', arguments: {} });
+    const sc = res?.structuredContent || {};
+    if (Array.isArray(sc.results) && sc.results.length > 0) {
+      out.textContent = sc.results
+        .map((r) => `${r.channel}: ${r.ok ? `OK (${r.status}, ${r.latencyMs}ms)` : `FAIL (${r.error})`}`)
+        .join('\n');
+    } else {
+      out.textContent = sc.message || 'Done';
+    }
+  } catch (err) {
+    out.textContent = extractToolErrorMessage(null, err);
   }
 });
 
 document.getElementById('btn-clear-history').addEventListener('click', async () => {
   await app.callServerTool({ name: 'agy_notify_clear_history', arguments: {} });
   currentHistory = [];
+  renderSummaryBadges();
   renderHistory();
 });
 

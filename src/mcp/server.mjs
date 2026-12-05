@@ -36,11 +36,11 @@ function resolveHtmlPath() {
   return path.resolve(__dirname, '..', '..', 'dist', 'plugin', 'ui', 'settings.html');
 }
 
-async function callBridge(route, method = 'POST', body = {}) {
+async function callBridge(route, method = 'POST', body = {}, timeoutMs = 1500) {
   const bridge = loadBridgeState(DATA_DIR);
   if (!bridge) return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1200);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`http://127.0.0.1:${bridge.port}${route}`, {
       method,
@@ -61,7 +61,7 @@ async function callBridge(route, method = 'POST', body = {}) {
 }
 
 async function getLiveBridgeStatus() {
-  const health = await callBridge('/health', 'GET');
+  const health = await callBridge('/health', 'GET', {}, 1500);
   if (health && health.ok) {
     return health;
   }
@@ -72,9 +72,10 @@ async function getLiveBridgeStatus() {
 async function buildStateSnapshot() {
   const config = loadConfig(DATA_DIR);
   const bridgeStatus = await getLiveBridgeStatus();
+  const audioStatus = bridgeStatus?.ok ? await callBridge('/audio-check', 'GET', {}, 4500) : null;
   const history = readHistory(30, DATA_DIR);
   const logs = readLogs(50, DATA_DIR);
-  return { config, bridgeStatus, history, logs, logPath: resolveEventLogPath(DATA_DIR) };
+  return { config, bridgeStatus, audioStatus, history, logs, logPath: resolveEventLogPath(DATA_DIR) };
 }
 
 export function createNotifyMcpServer() {
@@ -198,7 +199,7 @@ export function createNotifyMcpServer() {
       _meta: APP_ONLY_META
     },
     async () => {
-      const bridgeRes = await callBridge('/test-local', 'POST', {});
+      const bridgeRes = await callBridge('/test-local', 'POST', {}, 4500);
       if (bridgeRes && bridgeRes.ok) {
         return {
           content: [{ type: 'text', text: 'ok' }],
@@ -269,6 +270,66 @@ export function createNotifyMcpServer() {
       return {
         content: [{ type: 'text', text: ok ? 'ok' : 'error' }],
         structuredContent: { ok }
+      };
+    }
+  );
+
+  server.registerTool(
+    'agy_notify_check_audio',
+    {
+      title: 'Check Audio & Notification Settings',
+      description: 'App-only tool to inspect Windows audio mixer and notification settings.',
+      _meta: APP_ONLY_META
+    },
+    async () => {
+      const res = await callBridge('/audio-check', 'GET', {}, 4500);
+      const status =
+        res ||
+        {
+          ok: false,
+          platform: process.platform,
+          supported: process.platform === 'win32',
+          healthy: true,
+          bridgeOffline: true,
+          error: 'bridge_timeout_or_offline',
+          issues: []
+        };
+      return {
+        content: [{ type: 'text', text: status.ok ? 'ok' : 'unavailable' }],
+        structuredContent: status
+      };
+    }
+  );
+
+  server.registerTool(
+    'agy_notify_fix_audio',
+    {
+      title: 'Fix Audio & Notification Settings',
+      description: 'App-only tool to auto-enable notification settings and unmute audio channels.',
+      inputSchema: {
+        fixNotifications: z.boolean().optional(),
+        unmuteAntigravity: z.boolean().optional(),
+        unmuteSystemSounds: z.boolean().optional(),
+        unmuteMaster: z.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      const res = await callBridge(
+        '/audio-fix',
+        'POST',
+        {
+          fixNotifications: args.fixNotifications ?? true,
+          unmuteAntigravity: args.unmuteAntigravity ?? true,
+          unmuteSystemSounds: args.unmuteSystemSounds ?? true,
+          unmuteMaster: args.unmuteMaster ?? true
+        },
+        4500
+      );
+      const payload = res || { ok: false, error: 'bridge_timeout_or_offline' };
+      return {
+        content: [{ type: 'text', text: payload.ok ? 'ok' : 'error' }],
+        structuredContent: payload
       };
     }
   );

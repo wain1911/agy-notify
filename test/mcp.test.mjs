@@ -89,9 +89,18 @@ test('bundled MCP server exposes open_notify_settings, app-only tools, and setti
     const saveTool = toolsRes.tools.find((t) => t.name === 'agy_notify_save_config');
     assert.deepEqual(saveTool?._meta?.ui?.visibility, ['app']);
 
+    const checkAudioTool = toolsRes.tools.find((t) => t.name === 'agy_notify_check_audio');
+    const fixAudioTool = toolsRes.tools.find((t) => t.name === 'agy_notify_fix_audio');
+    assert.deepEqual(checkAudioTool?._meta?.ui?.visibility, ['app']);
+    assert.deepEqual(fixAudioTool?._meta?.ui?.visibility, ['app']);
+
     const resRead = await client.request('resources/read', { uri: 'ui://agy-notify/settings.html' });
     assert.equal(resRead.contents[0].mimeType, 'text/html;profile=mcp-app');
     assert.ok(resRead.contents[0].text.includes('Notify Me'));
+    assert.ok(resRead.contents[0].text.includes('audio-check-card'));
+    assert.ok(resRead.contents[0].text.includes('<details id="sec-advanced"'));
+    assert.ok(resRead.contents[0].text.includes('<details id="sec-external"'));
+    assert.ok(resRead.contents[0].text.includes('<details id="sec-history"'));
     assert.ok(resRead.contents[0].text.length < 10 * 1024 * 1024);
 
     const callRes = await client.request('tools/call', {
@@ -100,6 +109,20 @@ test('bundled MCP server exposes open_notify_settings, app-only tools, and setti
     });
     assert.equal(callRes.structuredContent.ok, true);
     assert.equal(callRes.structuredContent.config.language, 'zh-CN');
+
+    const stateRes = await client.request('tools/call', {
+      name: 'agy_notify_get_state',
+      arguments: {}
+    });
+    assert.ok('audioStatus' in stateRes.structuredContent);
+
+    const audioRes = await client.request('tools/call', {
+      name: 'agy_notify_check_audio',
+      arguments: {}
+    });
+    assert.equal(audioRes.structuredContent.ok, false);
+    assert.equal(audioRes.structuredContent.bridgeOffline, true);
+    assert.equal(audioRes.structuredContent.error, 'bridge_timeout_or_offline');
   } finally {
     client.child.kill();
     fs.rmSync(tmpDir, { recursive: true, force: true });

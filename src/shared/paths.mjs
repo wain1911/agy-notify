@@ -48,6 +48,10 @@ export function resolveHistoryFilePath(dataDir) {
   return path.join(resolveDataDir(dataDir), 'history.jsonl');
 }
 
+export function resolveSoundsDir(dataDir) {
+  return path.join(resolveDataDir(dataDir), 'sounds');
+}
+
 /**
  * Discover Antigravity Stable & Insiders DevToolsActivePort and argv.json fallback ports.
  */

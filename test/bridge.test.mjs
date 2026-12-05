@@ -285,3 +285,135 @@ test('createBridgeServer handles interactive Win32 toast show, nonce-guarded app
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('createBridgeServer handles /audio-check, /audio-fix, /cache-sound, independent audio fallback, and foreground non-interactive WinRT toast', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-audio-'));
+  saveConfig({ language: 'zh-CN', local: { quietPolicy: 'always', interactiveToast: true } }, tmpDir);
+
+  const shownToasts = [];
+  const playCalls = [];
+  const fixCalls = [];
+
+  const fakeToastHost = {
+    isAvailable: () => true,
+    show: async (opts) => {
+      shownToasts.push(opts);
+      return { ok: true };
+    },
+    dismiss: async () => ({ ok: true }),
+    focus: async () => ({ ok: true }),
+    checkAudio: async () => ({
+      ok: true,
+      platform: 'win32',
+      supported: true,
+      healthy: true,
+      independentAudioReady: true,
+      issues: [{ code: 'system_sounds_muted', severity: 'advisory', message: 'muted' }]
+    }),
+    fixAudio: async (opts) => {
+      fixCalls.push(opts);
+      return {
+        ok: true,
+        applied: ['notifications_enabled'],
+        status: { ok: true, platform: 'win32', supported: true, healthy: true, independentAudioReady: true, issues: [] }
+      };
+    },
+    playSound: async (opts) => {
+      playCalls.push(opts);
+      return { ok: true, mode: opts.filePath ? 'cached_mp3' : 'synth_wav' };
+    }
+  };
+
+  let isFocused = true;
+  const { server, token } = createBridgeServer({
+    dataDir: tmpDir,
+    token: 'tok-audio',
+    getCdpSessions: () => [],
+    toastHost: fakeToastHost,
+    osNotifiers: {
+      send: async () => ({ ok: true }),
+      dismiss: async () => ({ ok: true }),
+      getForeground: () => ({ isFocused, processName: isFocused ? 'Antigravity' : '' }),
+      focusWindow: async () => ({ ok: true })
+    }
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const checkRes = await fetch(`${base}/audio-check`, {
+      headers: { 'x-agy-notify-token': token }
+    }).then((r) => r.json());
+    assert.equal(checkRes.ok, true);
+    assert.equal(checkRes.healthy, true);
+
+    const fixRes = await fetch(`${base}/audio-fix`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-notify-token': token },
+      body: JSON.stringify({ fixNotifications: true, unmuteSystemSounds: false })
+    }).then((r) => r.json());
+    assert.equal(fixRes.ok, true);
+    assert.equal(fixCalls.length, 1);
+    assert.equal(fixCalls[0].unmuteSystemSounds, false);
+
+    // Reject disallowed sound paths
+    const badCache = await fetch(`${base}/cache-sound`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-notify-token': token },
+      body: JSON.stringify({ soundFile: '/etc/passwd', base64: Buffer.from('abc').toString('base64') })
+    });
+    assert.equal(badCache.status, 400);
+
+    // Cache allowed MP3 sound
+    const okCache = await fetch(`${base}/cache-sound`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-notify-token': token },
+      body: JSON.stringify({
+        soundFile: '/antigravityCascadeDone.mp3',
+        base64: Buffer.from('ID3-mock-mp3').toString('base64')
+      })
+    }).then((r) => r.json());
+    assert.equal(okCache.ok, true);
+    assert.ok(fs.existsSync(okCache.path));
+
+    // When CDP is absent, toastHost.playSound runs on independent track and toast XML stays silent
+    const ev1 = await fetch(`${base}/event`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-notify-token': token },
+      body: JSON.stringify({
+        category: 'reply_finished',
+        subtype: 'completed',
+        conversationId: 'conv-fg-1',
+        summary: 'Reply ready'
+      })
+    }).then((r) => r.json());
+    assert.equal(ev1.ok, true);
+    assert.equal(ev1.localResult.transport, 'win32_interactive');
+    assert.equal(ev1.localResult.sound, 'independent_audio');
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].filePath, okCache.path);
+    assert.ok(shownToasts[0].xml.includes('<audio silent="true"/>'));
+
+    // When interactiveToast is false while Antigravity is focused, use clean foreground WinRT toast
+    saveConfig({ language: 'zh-CN', local: { quietPolicy: 'always', interactiveToast: false } }, tmpDir);
+    const ev2 = await fetch(`${base}/event`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-notify-token': token },
+      body: JSON.stringify({
+        category: 'needs_you',
+        subtype: 'question',
+        conversationId: 'conv-fg-2',
+        summary: 'Foreground question'
+      })
+    }).then((r) => r.json());
+    assert.equal(ev2.ok, true);
+    assert.equal(ev2.localResult.transport, 'win32_foreground_toast');
+    assert.equal(ev2.localResult.sound, 'independent_audio');
+    assert.equal(shownToasts[1].xml.includes('<input'), false);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

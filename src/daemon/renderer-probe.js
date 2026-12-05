@@ -41,6 +41,7 @@
     activeAudio: null,
     lastSoundAt: 0,
     lastSoundFile: '',
+    lastForegroundNotifyAt: 0,
     lastApprovalVisible: false,
     scanTimer: null,
     disposed: false
@@ -55,6 +56,7 @@
   const BUILTIN_AGENT_SOUND_RE = /(?:^|\/)antigravity(?:CascadeDone|ActionRequired)\.mp3(?:$|\?)/i;
   const SOUND_COOLDOWN_MS = 2000;
   const soundBlobCache = new Map(); // url -> Blob
+  const cachedSoundFiles = new Set();
   const rawFetch =
     typeof window.__agyNotifyOrigFetch === 'function'
       ? window.__agyNotifyOrigFetch
@@ -95,6 +97,23 @@
         if (!res || !res.ok) return { played: false, soundFile };
         blob = await res.blob();
         soundBlobCache.set(soundFile, blob);
+        if (!cachedSoundFiles.has(soundFile) && typeof blob?.arrayBuffer === 'function') {
+          cachedSoundFiles.add(soundFile);
+          void blob
+            .arrayBuffer()
+            .then((ab) => {
+              if (!ab || ab.byteLength === 0 || ab.byteLength > 512 * 1024) return;
+              const bytes = new Uint8Array(ab);
+              let bin = '';
+              for (let i = 0; i < bytes.length; i += 8192) {
+                bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+              }
+              if (typeof btoa === 'function') {
+                postToBridge('/cache-sound', { soundFile, base64: btoa(bin) });
+              }
+            })
+            .catch(() => {});
+        }
       }
       let src = soundFile;
       if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
@@ -272,6 +291,7 @@
       silent = false,
       skipPopup = false,
       preferWebNotification = false,
+      shownWhileFocused = false,
       category = 'reply_finished',
       tag = `an_${Date.now()}`,
       conversationId = '',
@@ -279,6 +299,11 @@
       autoDismissSeconds = 10,
       titlePrefix = ''
     } = payload;
+
+    const isFocusedNow = Boolean(shownWhileFocused || document.hasFocus());
+    if (isFocusedNow) {
+      state.lastForegroundNotifyAt = Date.now();
+    }
 
     if (titlePrefix && state.config.local?.titleBadge !== false) {
       state.badgePrefix = titlePrefix;
@@ -384,7 +409,12 @@
             }, autoDismissSeconds * 1000);
           }
 
-          state.activeNotifications.set(tag, { notif, timer, conversationId });
+          state.activeNotifications.set(tag, {
+            notif,
+            timer,
+            conversationId,
+            shownWhileFocused: isFocusedNow
+          });
           return {
             ok: true,
             transport: 'web_notification',
@@ -689,6 +719,12 @@
 
   function handleFocusOrReturn() {
     if (state.disposed) return;
+    if (
+      state.config.local?.quietPolicy === 'always' &&
+      Date.now() - state.lastForegroundNotifyAt < 4000
+    ) {
+      return;
+    }
     if (state.config.local?.dismissOnFocus !== false) {
       dismissNotifications({});
       postToBridge('/dismiss', { reason: 'window_focus' });
@@ -727,7 +763,7 @@
   installDuplicateGuard();
 
   window.__agyNotifyProbe = {
-    version: '1.5.0',
+    version: '1.6.0',
     configure({ bridgeUrl, bridgeToken, config }) {
       if (bridgeUrl) state.bridgeUrl = bridgeUrl;
       if (bridgeToken) state.bridgeToken = bridgeToken;

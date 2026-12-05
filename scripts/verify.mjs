@@ -32,6 +32,7 @@ async function main() {
   }
 
   let health = null;
+  let audioCheck = null;
   const bridge = loadBridgeState(dataDir);
   if (bridge) {
     try {
@@ -39,6 +40,16 @@ async function main() {
       if (res.ok) health = await res.json();
     } catch {
       health = null;
+    }
+    if (health?.ok) {
+      try {
+        const audioRes = await fetch(`http://127.0.0.1:${bridge.port}/audio-check`, {
+          headers: { 'x-agy-notify-token': bridge.token }
+        });
+        if (audioRes.ok) audioCheck = await audioRes.json();
+      } catch {
+        audioCheck = null;
+      }
     }
   }
 
@@ -66,6 +77,7 @@ async function main() {
     logFile: resolveEventLogPath(dataDir),
     bridgePort: bridge?.port || null,
     health,
+    ...(audioCheck ? { audioCheck } : {}),
     cdpNote:
       !skipCdp && health && !health.cdpConnected
         ? 'Daemon healthy in hooks-fallback mode (Antigravity not launched with --remote-debugging-port).'

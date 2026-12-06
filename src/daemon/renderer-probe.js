@@ -43,6 +43,11 @@
     lastSoundFile: '',
     lastForegroundNotifyAt: 0,
     lastApprovalVisible: false,
+    lastApprovalKey: '',
+    seenWaitingSteps: new Set(),
+    trajectoriesSeeded: false,
+    trajectoryPollInFlight: false,
+    trajectoryTimer: null,
     scanTimer: null,
     disposed: false
   };
@@ -196,10 +201,89 @@
         );
         if (hrefMatch) return hrefMatch[0];
       }
+
+      const selectedRow = document.querySelector(
+        '[data-testid="conversation-row-sidebar"][data-selected="true"][data-cascade-id]'
+      );
+      if (selectedRow) {
+        const cascadeId = String(selectedRow.getAttribute('data-cascade-id') || '').trim();
+        if (cascadeId) return cascadeId;
+      }
+
+      const cleanTitle = stripBadge(document.title).trim();
+      if (cleanTitle && typeof document.querySelectorAll === 'function') {
+        const convLinks = document.querySelectorAll('a[href*="/c/"]');
+        for (const el of convLinks) {
+          if (!isElementVisible(el)) continue;
+          const label = String(el.getAttribute?.('aria-label') || '').trim();
+          if (!label) continue;
+          if (cleanTitle === label || cleanTitle.startsWith(`${label} - `) || cleanTitle.startsWith(`${label} · `)) {
+            const href = el.getAttribute?.('href') || '';
+            const m = href.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+            if (m) return m[0];
+          }
+        }
+      }
     } catch {
       // Ignore DOM/location read errors
     }
     return '';
+  }
+
+  async function getConversationMeta(conversationId) {
+    const id = String(conversationId || '').trim();
+    if (!id) return null;
+
+    let title = '';
+    let isSubagent = false;
+
+    if (rawFetch) {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 450) : null;
+      try {
+        const csrf = window.__APP_CONFIG__?.csrfToken || '';
+        const res = await rawFetch('/product.v1.ConversationService/GetConversation', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Connect-Protocol-Version': '1',
+            ...(csrf ? { 'x-antigravity-csrf-token': csrf } : {})
+          },
+          body: JSON.stringify({ conversationId: id }),
+          ...(controller ? { signal: controller.signal } : {})
+        });
+        if (res && res.ok && typeof res.json === 'function') {
+          const data = await res.json();
+          const conv = data?.conversation || data;
+          const rawTitle = conv?.annotations?.title || conv?.state?.summary || '';
+          title = String(rawTitle).replace(/\s+/g, ' ').trim().slice(0, 60);
+          const parentId = String(conv?.metadata?.parentConversationId || '').trim();
+          if (parentId && parentId !== id) {
+            isSubagent = true;
+          }
+        }
+      } catch {
+        // Fall through to DOM sidebar fallback
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    if (!title) {
+      try {
+        const safeId = escapeSelectorVal(id);
+        const el = document.querySelector(`a[href*="/c/${safeId}"]`);
+        const label = String(el?.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
+        if (label) {
+          title = label.slice(0, 60);
+        }
+      } catch {
+        // Ignore DOM fallback errors
+      }
+    }
+
+    if (!title && !isSubagent) return null;
+    return { title, isSubagent };
   }
 
   function getWindowState() {
@@ -272,11 +356,21 @@
       window.focus();
       if (!conversationId) return false;
       const safeId = escapeSelectorVal(conversationId);
-      const selector = `[data-conversation-id="${safeId}"], button[data-conversation-id="${safeId}"], a[href*="/c/${safeId}"], a[href*="${safeId}"], [data-id="${safeId}"]`;
+      const selector = `[data-conversation-id="${safeId}"], button[data-conversation-id="${safeId}"], [data-cascade-id="${safeId}"] a, a[href*="/c/${safeId}"], a[href*="${safeId}"], [data-id="${safeId}"]`;
       const el = document.querySelector(selector);
       if (el && typeof el.click === 'function') {
         el.click();
         return true;
+      }
+      if (typeof window.history?.pushState === 'function' && typeof window.dispatchEvent === 'function') {
+        const targetPath = `/c/${conversationId}`;
+        if (location.pathname !== targetPath) {
+          window.history.pushState({}, '', targetPath);
+          if (typeof PopStateEvent === 'function') {
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }
+          return true;
+        }
       }
     } catch {
       // Ignore focus errors
@@ -472,6 +566,9 @@
             Boolean(state.config.local?.enabled) &&
             Boolean(state.config.local?.suppressBuiltinDuplicates);
           if (shouldSuppress) {
+            if (/actionRequired/i.test(urlStr) && !state.disposed) {
+              void pollWaitingTrajectories({ fromSignal: true });
+            }
             const res =
               typeof Response === 'function'
                 ? new Response(null, { status: 409 })
@@ -505,15 +602,33 @@
   }
 
   const STRONG_APPROVAL_RE =
-    /^(Always Allow|Allow Once|Allow for This Conversation|Allow This Conversation|Allow in This Workspace|Run Command|Approve|Permit|Accept All|总是允许|允许一次|允许本次|本次对话允许|批准|同意执行|允许执行)$/i;
-  const CONTEXTUAL_APPROVAL_RE = /^(Allow|Run|Proceed|Accept|Confirm|允许|执行|继续)$/i;
+    /^(Always Allow|Allow Once|Allow for This Conversation|Allow This Conversation|Allow in This Workspace|Run Command|Approve|Permit|Accept All|Yes,\s*(?:and\s+)?(?:always\s+)?allow\b.*|总是允许|允许一次|允许本次|本次对话允许|批准|同意执行|允许执行)$/i;
+  const CONTEXTUAL_APPROVAL_RE =
+    /^(Allow|Run|Proceed|Accept|Confirm|允许|执行|继续|运行|接受|确认|继续执行)$/i;
   const REJECT_SIBLING_RE =
     /^(Reject|Deny|Decline|Cancel|Don't Allow|Do Not Allow|Dismiss|拒绝|不允许|取消)$/i;
   const ALLOW_ONCE_PRIORITY_RE =
-    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|允许一次|允许本次|本次对话允许|允许执行|同意执行)$/i;
+    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|Yes,\s*allow(?:\s+this\s+time|\s+for\s+this\s+task|\s+this\s+download|\s+downloads\s+from\b.*\bfor\s+this\s+run)?|允许一次|允许本次|本次对话允许|允许执行|同意执行)$/i;
   const ALLOW_ONCE_RE =
-    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|Allow|Run|Approve|Permit|Proceed|Accept|允许一次|允许本次|本次对话允许|允许执行|同意执行|批准|允许|执行|继续)$/i;
-  const DISALLOWED_ALLOW_RE = /always\s+allow|总是允许|workspace/i;
+    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|Allow|Run|Approve|Permit|Proceed|Accept|Confirm|Yes,\s*allow(?:\s+this\s+time|\s+for\s+this\s+task|\s+this\s+download|\s+downloads\s+from\b.*\bfor\s+this\s+run)?|允许一次|允许本次|本次对话允许|允许执行|同意执行|批准|允许|执行|继续|运行|接受|确认|继续执行)$/i;
+  const DISALLOWED_ALLOW_RE = /always\s+allow|globally|in\s+this\s+project|总是允许|workspace/i;
+
+  function isElementDisabled(el) {
+    if (!el) return true;
+    return Boolean(el.disabled) || el.getAttribute?.('aria-disabled') === 'true';
+  }
+
+  function normalizeButtonLabel(txt) {
+    return String(txt || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^\d+\s+/, '')
+      .replace(
+        /^\d+(?=(?:Yes,|Allow|Always|Deny|Reject|Run|Approve|Proceed|Accept|Confirm|允许|总是|拒绝|运行|批准|接受|确认|继续))/i,
+        ''
+      )
+      .trim();
+  }
 
   function isElementVisible(el) {
     if (!el) return false;
@@ -538,9 +653,9 @@
       if (cur === document.body || cur === document.documentElement) break;
       const siblings = cur.querySelectorAll ? cur.querySelectorAll('button, [role="button"]') : [];
       for (const sib of siblings) {
-        if (sib === btn || !isElementVisible(sib)) continue;
-        const sibTxt = (sib.textContent || '').trim();
-        if (sibTxt && sibTxt.length <= 48 && REJECT_SIBLING_RE.test(sibTxt)) {
+        if (sib === btn || !isElementVisible(sib) || isElementDisabled(sib)) continue;
+        const sibTxt = normalizeButtonLabel(sib.textContent);
+        if (sibTxt && sibTxt.length <= 160 && REJECT_SIBLING_RE.test(sibTxt)) {
           return cur;
         }
       }
@@ -551,7 +666,30 @@
 
   function extractApprovalSummary(btn, container, matchedText) {
     const scope = container || btn?.parentElement || null;
-    if (!scope || typeof scope.querySelectorAll !== 'function') return '';
+    if (!scope) return '';
+    if (typeof scope.querySelector === 'function') {
+      const targetEditor = scope.querySelector('[data-testid="permission-target-editor"]');
+      if (targetEditor) {
+        const val = String(targetEditor.value ?? targetEditor.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (val) return val.length > 120 ? val.slice(0, 119) + '…' : val;
+      }
+      const triggerCmd = scope.querySelector('[data-testid="permission-trigger-command"]');
+      if (triggerCmd) {
+        const val = String(triggerCmd.textContent || '')
+          .replace(/^Command:\s*/i, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (val) return val.length > 120 ? val.slice(0, 119) + '…' : val;
+      }
+      const permTitle = scope.querySelector('[data-testid="permission-title"]');
+      if (permTitle) {
+        const val = String(permTitle.textContent || '').replace(/\s+/g, ' ').trim();
+        if (val && val !== matchedText) return val.length > 120 ? val.slice(0, 119) + '…' : val;
+      }
+    }
+    if (typeof scope.querySelectorAll !== 'function') return '';
     const candidates = scope.querySelectorAll('code, pre, h1, h2, h3, h4, [role="heading"], p');
     for (const node of candidates) {
       const text = String(node.textContent || '').replace(/\s+/g, ' ').trim();
@@ -561,14 +699,109 @@
     return '';
   }
 
-  function collectApprovalCards() {
+  function isInsideSeenContainer(node, seenContainers) {
+    let cur = node;
+    while (cur) {
+      if (seenContainers.has(cur)) return true;
+      cur = cur.parentElement || null;
+    }
+    return false;
+  }
+
+  function findPermissionDockContainer(titleEl) {
+    if (titleEl && typeof titleEl.closest === 'function') {
+      const dock = titleEl.closest('.no-focus-agent-input');
+      if (
+        dock &&
+        typeof dock.querySelector === 'function' &&
+        (dock.querySelector('[data-testid="interaction-continue-button"]') ||
+          dock.querySelector('[data-testid="interaction-skip-button"]'))
+      ) {
+        return dock;
+      }
+    }
+    let cur = titleEl?.parentElement || null;
+    for (let depth = 0; cur && depth < 16; depth++) {
+      if (cur === document.body || cur === document.documentElement) break;
+      if (typeof cur.querySelector === 'function') {
+        const hasBtn =
+          cur.querySelector('[data-testid="interaction-continue-button"]') ||
+          cur.querySelector('[data-testid="interaction-skip-button"]');
+        if (hasBtn) return cur;
+      }
+      cur = cur.parentElement || null;
+    }
+    return null;
+  }
+
+  function collectApprovalCards({ ignoreVisibility = false } = {}) {
     const cards = [];
     const seenContainers = new Set();
-    const buttons = document.querySelectorAll('button, [role="button"]');
+    const checkVis = (el) => (ignoreVisibility ? Boolean(el) : isElementVisible(el));
+
+    // 1. Antigravity 2.38.0+ inline-permission-card
+    const inlineCards = document.querySelectorAll('[data-testid="inline-permission-card"]') || [];
+    for (const card of inlineCards) {
+      if (!checkVis(card) || seenContainers.has(card)) continue;
+      const decisionNodes =
+        typeof card.querySelectorAll === 'function'
+          ? card.querySelectorAll(
+              '[data-testid^="inline-permission-scope-"], [data-testid="inline-permission-deny"]'
+            ) || []
+          : [];
+      let hasActiveDecision = false;
+      for (const node of decisionNodes) {
+        if (checkVis(node) && !isElementDisabled(node)) {
+          hasActiveDecision = true;
+          break;
+        }
+      }
+      if (!hasActiveDecision) continue;
+      seenContainers.add(card);
+      cards.push({
+        container: card,
+        isInlinePermissionCard: true,
+        isPermissionDock: false,
+        summary: extractApprovalSummary(null, card, '')
+      });
+    }
+
+    // 2. Antigravity 2.38.0+ main chat permission dock (vid + uid)
+    const permTitles = document.querySelectorAll('[data-testid="permission-title"]') || [];
+    for (const titleEl of permTitles) {
+      if (!checkVis(titleEl) || isInsideSeenContainer(titleEl, seenContainers)) continue;
+      let dock = findPermissionDockContainer(titleEl);
+      if (!dock && typeof document.querySelector === 'function') {
+        const docBtn =
+          document.querySelector('[data-testid="interaction-continue-button"]') ||
+          document.querySelector('[data-testid="interaction-skip-button"]');
+        if (docBtn && checkVis(docBtn) && !isElementDisabled(docBtn)) {
+          dock = document;
+        }
+      }
+      if (!dock || seenContainers.has(dock)) continue;
+      const contBtn = dock.querySelector?.('[data-testid="interaction-continue-button"]');
+      const skipBtn = dock.querySelector?.('[data-testid="interaction-skip-button"]');
+      const hasActive =
+        (contBtn && checkVis(contBtn) && !isElementDisabled(contBtn)) ||
+        (skipBtn && checkVis(skipBtn) && !isElementDisabled(skipBtn));
+      if (!hasActive) continue;
+      seenContainers.add(dock);
+      cards.push({
+        container: dock,
+        isInlinePermissionCard: false,
+        isPermissionDock: true,
+        summary: extractApprovalSummary(null, dock, '')
+      });
+    }
+
+    // 3. Legacy / generic button-based approval cards
+    const buttons = document.querySelectorAll('button, [role="button"]') || [];
     for (const btn of buttons) {
-      if (!isElementVisible(btn)) continue;
-      const txt = (btn.textContent || '').trim();
-      if (!txt || txt.length > 48) continue;
+      if (!checkVis(btn) || isElementDisabled(btn)) continue;
+      if (isInsideSeenContainer(btn, seenContainers)) continue;
+      const txt = normalizeButtonLabel(btn.textContent);
+      if (!txt || txt.length > 160) continue;
       let container = null;
       if (STRONG_APPROVAL_RE.test(txt)) {
         container = findApprovalContainer(btn) || btn.parentElement || document;
@@ -579,6 +812,8 @@
         seenContainers.add(container);
         cards.push({
           container,
+          isInlinePermissionCard: false,
+          isPermissionDock: false,
           summary: extractApprovalSummary(btn, container, txt)
         });
       }
@@ -586,26 +821,133 @@
     return cards;
   }
 
-  function pickButtonInScope(scope, re, disallowRe = null) {
+  function pickButtonInScope(scope, re, disallowRe = null, { ignoreVisibility = false } = {}) {
+    const checkVis = (el) => (ignoreVisibility ? Boolean(el) : isElementVisible(el));
     const list =
       scope && typeof scope.querySelectorAll === 'function'
-        ? scope.querySelectorAll('button, [role="button"]')
+        ? scope.querySelectorAll('button, [role="button"]') || []
         : [];
     for (const btn of list) {
-      if (!isElementVisible(btn)) continue;
-      const txt = (btn.textContent || '').trim();
-      if (!txt || txt.length > 48) continue;
+      if (!checkVis(btn) || isElementDisabled(btn)) continue;
+      const txt = normalizeButtonLabel(btn.textContent);
+      if (!txt || txt.length > 160) continue;
       if (disallowRe && disallowRe.test(txt)) continue;
       if (re.test(txt)) return { btn, txt };
     }
     return null;
   }
 
+  function pickInlineDecisionElement(container, decision, { ignoreVisibility = false } = {}) {
+    if (!container || typeof container.querySelector !== 'function') return null;
+    const checkVis = (el) => (ignoreVisibility ? Boolean(el) : isElementVisible(el));
+    const selectors =
+      decision === 'reject'
+        ? ['[data-testid="inline-permission-deny"]']
+        : [
+            '[data-testid="inline-permission-scope-1"]', // PermissionScope.ONCE
+            '[data-testid="inline-permission-scope-2"]'  // PermissionScope.CONVERSATION fallback (never WORKSPACE/GLOBAL/PROJECT)
+          ];
+    for (const sel of selectors) {
+      const el = container.querySelector(sel);
+      if (!el || !checkVis(el) || isElementDisabled(el)) continue;
+      if (decision !== 'reject' && sel.endsWith('-2"]')) {
+        const label = normalizeButtonLabel(el.textContent);
+        if (DISALLOWED_ALLOW_RE.test(label)) continue;
+      }
+      const txt = normalizeButtonLabel(el.textContent) || sel;
+      return { btn: el, txt };
+    }
+    return null;
+  }
+
+  function clickPermissionDockAction(container, decision, { ignoreVisibility = false } = {}) {
+    if (!container || typeof container.querySelector !== 'function') {
+      return { ok: false, reason: 'approval_button_not_found' };
+    }
+    const checkVis = (el) => (ignoreVisibility ? Boolean(el) : isElementVisible(el));
+    if (decision === 'reject') {
+      const skipBtn = container.querySelector('[data-testid="interaction-skip-button"]');
+      if (skipBtn && checkVis(skipBtn) && !isElementDisabled(skipBtn) && typeof skipBtn.click === 'function') {
+        skipBtn.click();
+        state.lastApprovalVisible = false;
+        state.lastApprovalKey = '';
+        return { ok: true, clickedText: normalizeButtonLabel(skipBtn.textContent) || 'Skip' };
+      }
+      return { ok: false, reason: 'approval_button_not_found' };
+    }
+
+    const opt1 = container.querySelector('[data-testid="ask-question-option"][data-option-id="1"]');
+    if (opt1) {
+      const textNode = opt1.querySelector?.('[data-testid="ask-question-option-text"]') || opt1;
+      const optLabel = normalizeButtonLabel(textNode.textContent);
+      if (optLabel && DISALLOWED_ALLOW_RE.test(optLabel)) {
+        return { ok: false, reason: 'disallowed_allow_scope' };
+      }
+    }
+
+    const continueBtn = container.querySelector('[data-testid="interaction-continue-button"]');
+    if (!continueBtn || !checkVis(continueBtn) || isElementDisabled(continueBtn)) {
+      return { ok: false, reason: 'approval_button_not_found' };
+    }
+
+    const radio = opt1?.querySelector?.('input[type="radio"], input[type="checkbox"], input');
+    const isChecked = radio ? Boolean(radio.checked) : true;
+    if (!isChecked && opt1) {
+      const targetToClick = radio && typeof radio.click === 'function' ? radio : opt1;
+      if (typeof targetToClick.click === 'function') {
+        targetToClick.click();
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            try {
+              if (!isElementDisabled(continueBtn) && typeof continueBtn.click === 'function') {
+                continueBtn.click();
+                state.lastApprovalVisible = false;
+                state.lastApprovalKey = '';
+                resolve({ ok: true, clickedText: normalizeButtonLabel(continueBtn.textContent) || 'Submit' });
+                return;
+              }
+            } catch {}
+            resolve({ ok: false, reason: 'approval_button_not_found' });
+          }, 60);
+        });
+      }
+    }
+
+    if (typeof continueBtn.click === 'function') {
+      continueBtn.click();
+      state.lastApprovalVisible = false;
+      state.lastApprovalKey = '';
+      return { ok: true, clickedText: normalizeButtonLabel(continueBtn.textContent) || 'Submit' };
+    }
+    return { ok: false, reason: 'approval_button_not_found' };
+  }
+
+  function buildApprovalDiagnostics(cardsFound = 0) {
+    const q = typeof document.querySelector === 'function' ? (s) => document.querySelector(s) : () => null;
+    return {
+      activeConversationId: extractActiveConversationId(),
+      hasPermTitle: Boolean(q('[data-testid="permission-title"]')),
+      hasInlineCard: Boolean(q('[data-testid="inline-permission-card"]')),
+      hasContinueBtn: Boolean(q('[data-testid="interaction-continue-button"]')),
+      hasSkipBtn: Boolean(q('[data-testid="interaction-skip-button"]')),
+      cardsFound
+    };
+  }
+
   function clickApprovalAction({ decision = 'allow_once', expectedSummary = '' } = {}) {
     try {
-      const cards = collectApprovalCards();
+      let ignoreVisibility = false;
+      let cards = collectApprovalCards();
       if (cards.length === 0) {
-        return { ok: false, reason: 'approval_button_not_found' };
+        cards = collectApprovalCards({ ignoreVisibility: true });
+        ignoreVisibility = true;
+      }
+      if (cards.length === 0) {
+        return {
+          ok: false,
+          reason: 'approval_button_not_found',
+          diagnostics: buildApprovalDiagnostics(0)
+        };
       }
       let targetCard = cards[0];
       const needle = String(expectedSummary || '').trim().slice(0, 40);
@@ -614,21 +956,39 @@
         if (matched) targetCard = matched;
       }
 
+      if (targetCard.isPermissionDock) {
+        return clickPermissionDockAction(targetCard.container, decision, { ignoreVisibility });
+      }
+
       let match = null;
-      if (decision === 'reject') {
-        match = pickButtonInScope(targetCard.container, REJECT_SIBLING_RE);
-      } else {
-        match =
-          pickButtonInScope(targetCard.container, ALLOW_ONCE_PRIORITY_RE, DISALLOWED_ALLOW_RE) ||
-          pickButtonInScope(targetCard.container, ALLOW_ONCE_RE, DISALLOWED_ALLOW_RE);
+      if (targetCard.isInlinePermissionCard) {
+        match = pickInlineDecisionElement(targetCard.container, decision, { ignoreVisibility });
+      }
+      if (!match) {
+        if (decision === 'reject') {
+          match = pickButtonInScope(targetCard.container, REJECT_SIBLING_RE, null, { ignoreVisibility });
+        } else {
+          match =
+            pickButtonInScope(targetCard.container, ALLOW_ONCE_PRIORITY_RE, DISALLOWED_ALLOW_RE, {
+              ignoreVisibility
+            }) ||
+            pickButtonInScope(targetCard.container, ALLOW_ONCE_RE, DISALLOWED_ALLOW_RE, {
+              ignoreVisibility
+            });
+        }
       }
 
       if (match && typeof match.btn.click === 'function') {
         match.btn.click();
         state.lastApprovalVisible = false;
+        state.lastApprovalKey = '';
         return { ok: true, clickedText: match.txt };
       }
-      return { ok: false, reason: 'approval_button_not_found' };
+      return {
+        ok: false,
+        reason: 'approval_button_not_found',
+        diagnostics: buildApprovalDiagnostics(cards.length)
+      };
     } catch (err) {
       return { ok: false, reason: err?.message || 'click_failed' };
     }
@@ -666,34 +1026,17 @@
     }
   }
 
-  // Detect live approval prompt cards in the Antigravity UI (edge-triggered 0 -> 1)
+  // Detect live approval prompt cards in the Antigravity UI (edge-triggered 0 -> 1 or card summary change)
   function scanApprovalPrompts() {
     if (state.disposed || !state.config.enabled) return;
     try {
-      const buttons = document.querySelectorAll('button, [role="button"]');
-      let approvalVisible = false;
-      let approvalSummary = '';
-      for (const btn of buttons) {
-        if (!isElementVisible(btn)) continue;
-        const txt = (btn.textContent || '').trim();
-        if (!txt || txt.length > 48) continue;
-        if (STRONG_APPROVAL_RE.test(txt)) {
-          approvalVisible = true;
-          const container = findApprovalContainer(btn) || btn.parentElement;
-          approvalSummary = extractApprovalSummary(btn, container, txt);
-          break;
-        }
-        if (CONTEXTUAL_APPROVAL_RE.test(txt)) {
-          const container = findApprovalContainer(btn);
-          if (container) {
-            approvalVisible = true;
-            approvalSummary = extractApprovalSummary(btn, container, txt);
-            break;
-          }
-        }
-      }
-      if (approvalVisible && !state.lastApprovalVisible) {
+      const cards = collectApprovalCards();
+      const approvalVisible = cards.length > 0;
+      const approvalSummary = approvalVisible ? cards[0].summary || '' : '';
+      const approvalKey = approvalVisible ? `${cards.length}:${approvalSummary || 'approval'}` : '';
+      if (approvalVisible && (!state.lastApprovalVisible || approvalKey !== state.lastApprovalKey)) {
         state.lastApprovalVisible = true;
+        state.lastApprovalKey = approvalKey;
         const ws = getWindowState();
         postToBridge('/event', {
           category: 'needs_you',
@@ -705,6 +1048,7 @@
         });
       } else if (!approvalVisible) {
         state.lastApprovalVisible = false;
+        state.lastApprovalKey = '';
       }
     } catch {
       // Ignore scan error
@@ -760,10 +1104,145 @@
     bodyObserver.observe(document.body, { childList: true, subtree: true });
   }
 
+  function extractWaitingStepSummary(step = {}) {
+    const raw =
+      step?.requestedInteraction?.permission?.resource?.target ||
+      step?.requestedInteraction?.interaction?.permission?.resource?.target ||
+      step?.requestedInteraction?.interaction?.value?.resource?.target ||
+      step?.runCommand?.commandLine ||
+      step?.openBrowserUrl?.url ||
+      step?.requestedInteraction?.permission?.actionDescription ||
+      '';
+    const text = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+    return text.length > 120 ? text.slice(0, 119) + '…' : text;
+  }
+
+  async function pollWaitingTrajectories({ fromSignal = false } = {}) {
+    if (state.disposed || !state.config.enabled || state.trajectoryPollInFlight || !rawFetch) {
+      return { ok: false, skipped: true };
+    }
+    const csrf = window.__APP_CONFIG__?.csrfToken || '';
+    if (!csrf) {
+      return { ok: false, skipped: true, reason: 'missing_csrf' };
+    }
+
+    state.trajectoryPollInFlight = true;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 800) : null;
+    try {
+      const res = await rawFetch('/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-codeium-csrf-token': csrf,
+          'x-antigravity-csrf-token': csrf
+        },
+        body: '{}',
+        ...(controller ? { signal: controller.signal } : {})
+      });
+      if (!res || !res.ok || typeof res.json !== 'function') {
+        return { ok: false };
+      }
+      const data = await res.json();
+      const summaries = data?.trajectorySummaries;
+      if (!summaries || typeof summaries !== 'object') {
+        return { ok: true, emitted: 0 };
+      }
+
+      const activeKeys = new Set();
+      const pendingNew = [];
+      for (const [cascadeId, traj] of Object.entries(summaries)) {
+        if (!traj || typeof traj !== 'object') continue;
+        const waiting = Array.isArray(traj.waitingSteps) ? traj.waitingSteps : [];
+        if (waiting.length === 0) continue;
+        const isActiveStatus =
+          traj.status === 'CASCADE_RUN_STATUS_RUNNING' ||
+          traj.status === 'CASCADE_RUN_STATUS_BUSY' ||
+          Boolean(traj.hasActiveChildren) ||
+          waiting.length > 0;
+        if (!isActiveStatus) continue;
+
+        for (const ws of waiting) {
+          const stepIdx = ws?.stepIndex ?? ws?.step_index ?? 0;
+          const key = `${cascadeId}:${stepIdx}`;
+          activeKeys.add(key);
+          if (!state.seenWaitingSteps.has(key)) {
+            pendingNew.push({ key, cascadeId, traj, ws });
+          }
+        }
+      }
+
+      for (const oldKey of state.seenWaitingSteps) {
+        if (!activeKeys.has(oldKey)) {
+          state.seenWaitingSteps.delete(oldKey);
+        }
+      }
+
+      if (!state.trajectoriesSeeded && !fromSignal) {
+        for (const item of pendingNew) {
+          state.seenWaitingSteps.add(item.key);
+        }
+        state.trajectoriesSeeded = true;
+        return { ok: true, seeded: pendingNew.length, emitted: 0 };
+      }
+
+      state.trajectoriesSeeded = true;
+      let emitted = 0;
+      for (const item of pendingNew) {
+        state.seenWaitingSteps.add(item.key);
+        const step = item.ws?.step || {};
+        if (step.askQuestion) continue;
+
+        let title = String(item.traj.annotations?.title || item.traj.summary || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 60);
+        if (!title) {
+          try {
+            const safeId = escapeSelectorVal(item.cascadeId);
+            const el = document.querySelector(`a[href*="/c/${safeId}"]`);
+            title = String(el?.getAttribute?.('aria-label') || '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 60);
+          } catch {}
+        }
+        const parentId = String(item.traj.trajectoryMetadata?.parentConversationId || '').trim();
+        const isSubagent = Boolean(parentId && parentId !== item.cascadeId);
+
+        postToBridge('/event', {
+          category: 'needs_you',
+          subtype: 'approval',
+          source: 'cdp:trajectories',
+          conversationId: item.cascadeId,
+          conversationTitle: title,
+          isSubagent,
+          summary: extractWaitingStepSummary(step)
+        });
+        emitted += 1;
+      }
+
+      return { ok: true, emitted };
+    } catch {
+      return { ok: false };
+    } finally {
+      if (timer) clearTimeout(timer);
+      state.trajectoryPollInFlight = false;
+    }
+  }
+
   installDuplicateGuard();
+  void pollWaitingTrajectories();
+  if (typeof setInterval === 'function') {
+    state.trajectoryTimer = setInterval(() => {
+      void pollWaitingTrajectories();
+    }, 1500);
+  }
 
   window.__agyNotifyProbe = {
-    version: '1.6.0',
+    version: '1.9.0',
     configure({ bridgeUrl, bridgeToken, config }) {
       if (bridgeUrl) state.bridgeUrl = bridgeUrl;
       if (bridgeToken) state.bridgeToken = bridgeToken;
@@ -771,6 +1250,8 @@
       return { ok: true };
     },
     getWindowState,
+    getConversationMeta,
+    pollWaitingTrajectories,
     showNotification,
     dismissNotifications,
     focusConversation,
@@ -786,6 +1267,10 @@
   window.__agyNotifyProbeCleanup = () => {
     state.disposed = true;
     if (state.scanTimer) clearTimeout(state.scanTimer);
+    if (state.trajectoryTimer && typeof clearInterval === 'function') {
+      clearInterval(state.trajectoryTimer);
+      state.trajectoryTimer = null;
+    }
     stopActiveAudio();
     window.removeEventListener('focus', onFocus);
     document.removeEventListener('visibilitychange', onVisibility);

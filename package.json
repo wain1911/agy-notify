@@ -1,6 +1,6 @@
 {
   "name": "agy-notify",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Smart desktop notifications, Antigravity built-in chimes, Windows interactive toast (click-to-focus, quick reply, Allow Once/Reject), anti-disturb rules, structured logs, and webhook forwarding for Google Antigravity.",
   "type": "module",
   "author": "wain1911",

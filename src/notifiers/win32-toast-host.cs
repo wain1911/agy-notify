@@ -14,6 +14,10 @@ using Windows.UI.Notifications;
 
 namespace AgyNotifyToastHost {
   internal static class Program {
+    private const string DEFAULT_AUMID = "Antigravity.NotifyMe";
+    private const string APP_DISPLAY_NAME = "Antigravity Notify Me";
+    private const string ACTIVATOR_CLSID = "6F9B1C2E-4D8A-4E73-9C51-7A2F4B8E9D10";
+
     private const int SW_SHOW = 5;
     private const int SW_RESTORE = 9;
     private const uint SWP_NOMOVE = 0x0002;
@@ -21,6 +25,105 @@ namespace AgyNotifyToastHost {
     private const uint SWP_SHOWWINDOW = 0x0040;
     private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+
+    [DllImport("ole32.dll")]
+    private static extern int CoInitializeEx(IntPtr pvReserved, uint dwCoInit);
+
+    [DllImport("ole32.dll")]
+    private static extern int CoRegisterClassObject(
+      [In] ref Guid rclsid,
+      [MarshalAs(UnmanagedType.IUnknown)] object pUnk,
+      uint dwClsContext,
+      uint flags,
+      out uint lpdwRegister);
+
+    [DllImport("ole32.dll")]
+    private static extern int CoRevokeClassObject(uint dwRegister);
+
+    [DllImport("ole32.dll")]
+    private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct PROPERTYKEY {
+      public Guid fmtid;
+      public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROPVARIANT {
+      public ushort vt;
+      public ushort wReserved1;
+      public ushort wReserved2;
+      public ushort wReserved3;
+      public IntPtr val1;
+      public IntPtr val2;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NOTIFICATION_USER_INPUT_DATA {
+      public IntPtr Key;
+      public IntPtr Value;
+    }
+
+    [ComImport, Guid("00000001-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IClassFactory {
+      [PreserveSig] int CreateInstance([MarshalAs(UnmanagedType.IUnknown)] object pUnkOuter, ref Guid riid, out IntPtr ppvObject);
+      [PreserveSig] int LockServer([MarshalAs(UnmanagedType.Bool)] bool fLock);
+    }
+
+    [ComImport, Guid("53E31837-6600-4A81-9395-75CFFE746F94"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface INotificationActivationCallback {
+      [PreserveSig]
+      int Activate(
+        [MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+        [MarshalAs(UnmanagedType.LPWStr)] string invokedArgs,
+        IntPtr data,
+        uint dataCount);
+    }
+
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    private class ShellLinkCom { }
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW {
+      [PreserveSig] int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cchMaxPath, IntPtr pfd, uint fFlags);
+      [PreserveSig] int GetIDList(out IntPtr ppidl);
+      [PreserveSig] int SetIDList(IntPtr pidl);
+      [PreserveSig] int GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cchMaxName);
+      [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+      [PreserveSig] int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cchMaxPath);
+      [PreserveSig] int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+      [PreserveSig] int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cchMaxPath);
+      [PreserveSig] int SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+      [PreserveSig] int GetHotkey(out short pwHotkey);
+      [PreserveSig] int SetHotkey(short wHotkey);
+      [PreserveSig] int GetShowCmd(out int piShowCmd);
+      [PreserveSig] int SetShowCmd(int iShowCmd);
+      [PreserveSig] int GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+      [PreserveSig] int SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+      [PreserveSig] int SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+      [PreserveSig] int Resolve(IntPtr hwnd, uint fFlags);
+      [PreserveSig] int SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    [ComImport, Guid("0000010b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPersistFile {
+      [PreserveSig] int GetClassID(out Guid pClassID);
+      [PreserveSig] int IsDirty();
+      [PreserveSig] int Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+      [PreserveSig] int Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+      [PreserveSig] int SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+      [PreserveSig] int GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPropertyStore {
+      [PreserveSig] int GetCount(out uint cProps);
+      [PreserveSig] int GetAt(uint iProp, out PROPERTYKEY pkey);
+      [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+      [PreserveSig] int SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
+      [PreserveSig] int Commit();
+    }
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
@@ -439,7 +542,7 @@ namespace AgyNotifyToastHost {
 
     private static void HandleCheckAudio(Dictionary<string, object> msg) {
       string id = GetString(msg, "id", "");
-      string aumid = GetString(msg, "aumid", "electron.app.Antigravity");
+      string aumid = GetString(msg, "aumid", DEFAULT_AUMID);
       var state = InspectAudioState(aumid);
       state["event"] = "audio_check";
       state["id"] = id;
@@ -449,7 +552,7 @@ namespace AgyNotifyToastHost {
 
     private static void HandleFixAudio(Dictionary<string, object> msg) {
       string id = GetString(msg, "id", "");
-      string aumid = GetString(msg, "aumid", "electron.app.Antigravity");
+      string aumid = GetString(msg, "aumid", DEFAULT_AUMID);
       bool fixNotifications = GetBool(msg, "fixNotifications", true);
       bool unmuteAntigravity = GetBool(msg, "unmuteAntigravity", true);
       bool unmuteSystemSounds = GetBool(msg, "unmuteSystemSounds", false);
@@ -667,11 +770,170 @@ namespace AgyNotifyToastHost {
       Emit(res);
     }
 
+    private static readonly object ActivatedDedupeLock = new object();
+    private static string LastActivatedSig = "";
+    private static long LastActivatedTicks = 0;
+    private static readonly ManualResetEvent ComActivatedEvent = new ManualResetEvent(false);
+
+    private static void EmitActivatedOnce(string tag, string arguments, Dictionary<string, string> userInput, string source) {
+      string replyVal = "";
+      if (userInput != null) {
+        userInput.TryGetValue("reply", out replyVal);
+      }
+      string sig = (arguments ?? "") + "|" + (replyVal ?? "");
+      long nowTicks = DateTime.UtcNow.Ticks;
+      lock (ActivatedDedupeLock) {
+        if (!string.IsNullOrEmpty(sig) &&
+            sig == LastActivatedSig &&
+            (nowTicks - LastActivatedTicks) < TimeSpan.FromMilliseconds(500).Ticks) {
+          return;
+        }
+        LastActivatedSig = sig;
+        LastActivatedTicks = nowTicks;
+      }
+
+      if (string.IsNullOrEmpty(arguments) || arguments.IndexOf("action=focus", StringComparison.OrdinalIgnoreCase) >= 0) {
+        FocusAntigravityWindow();
+      }
+      var ev = new Dictionary<string, object>();
+      ev["event"] = "activated";
+      ev["tag"] = tag ?? "";
+      ev["arguments"] = arguments ?? "";
+      ev["userInput"] = userInput ?? new Dictionary<string, string>();
+      ev["source"] = source;
+      Emit(ev);
+      ComActivatedEvent.Set();
+    }
+
+    [ComVisible(true)]
+    [Guid("6F9B1C2E-4D8A-4E73-9C51-7A2F4B8E9D10")]
+    private sealed class ToastComActivator : INotificationActivationCallback {
+      public int Activate(string appUserModelId, string invokedArgs, IntPtr data, uint dataCount) {
+        try {
+          var userInput = new Dictionary<string, string>();
+          if (data != IntPtr.Zero && dataCount > 0 && dataCount < 64) {
+            int structSize = Marshal.SizeOf(typeof(NOTIFICATION_USER_INPUT_DATA));
+            for (uint i = 0; i < dataCount; i++) {
+              IntPtr itemPtr = new IntPtr(data.ToInt64() + ((long)i * structSize));
+              var item = (NOTIFICATION_USER_INPUT_DATA)Marshal.PtrToStructure(itemPtr, typeof(NOTIFICATION_USER_INPUT_DATA));
+              string k = item.Key != IntPtr.Zero ? Marshal.PtrToStringUni(item.Key) : null;
+              string v = item.Value != IntPtr.Zero ? Marshal.PtrToStringUni(item.Value) : "";
+              if (!string.IsNullOrEmpty(k)) {
+                userInput[k] = v ?? "";
+              }
+            }
+          }
+          EmitActivatedOnce("", invokedArgs ?? "", userInput, "com_activator");
+        } catch (Exception ex) {
+          var errEv = new Dictionary<string, object>();
+          errEv["event"] = "activated_error";
+          errEv["tag"] = "";
+          errEv["error"] = ex.Message;
+          Emit(errEv);
+        }
+        return 0;
+      }
+    }
+
+    private sealed class ToastActivatorFactory : IClassFactory {
+      private static readonly Guid IID_IUnknown = new Guid("00000000-0000-0000-C000-000000000046");
+      private static readonly Guid IID_INotificationActivationCallback = new Guid("53E31837-6600-4A81-9395-75CFFE746F94");
+
+      public int CreateInstance(object pUnkOuter, ref Guid riid, out IntPtr ppvObject) {
+        ppvObject = IntPtr.Zero;
+        if (pUnkOuter != null) {
+          return unchecked((int)0x80040110);
+        }
+        var activator = new ToastComActivator();
+        if (riid == IID_INotificationActivationCallback) {
+          ppvObject = Marshal.GetComInterfaceForObject(activator, typeof(INotificationActivationCallback));
+          return 0;
+        }
+        if (riid == IID_IUnknown) {
+          ppvObject = Marshal.GetIUnknownForObject(activator);
+          return 0;
+        }
+        return unchecked((int)0x80004002);
+      }
+
+      public int LockServer(bool fLock) {
+        return 0;
+      }
+    }
+
+    private static void EnsureToastActivatorRegistered(string exePath) {
+      if (string.IsNullOrEmpty(exePath)) return;
+      try {
+        string clsidBraced = "{" + ACTIVATOR_CLSID + "}";
+        using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\CLSID\" + clsidBraced + @"\LocalServer32")) {
+          if (k != null) {
+            k.SetValue("", "\"" + exePath + "\" -ToastActivated", RegistryValueKind.String);
+          }
+        }
+        using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\AppUserModelId\" + DEFAULT_AUMID)) {
+          if (k != null) {
+            k.SetValue("DisplayName", APP_DISPLAY_NAME, RegistryValueKind.String);
+            k.SetValue("ShowInSettings", 1, RegistryValueKind.DWord);
+            k.SetValue("CustomActivator", clsidBraced, RegistryValueKind.String);
+          }
+        }
+        string notifPath = @"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\" + DEFAULT_AUMID;
+        WriteRegDword(Registry.CurrentUser, notifPath, "Enabled", 1);
+        WriteRegDword(Registry.CurrentUser, notifPath, "SoundEnabled", 1);
+
+        string programsDir = Path.Combine(
+          Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+          @"Microsoft\Windows\Start Menu\Programs");
+        Directory.CreateDirectory(programsDir);
+        string shortcutPath = Path.Combine(programsDir, APP_DISPLAY_NAME + ".lnk");
+
+        object shellLinkObj = null;
+        try {
+          shellLinkObj = new ShellLinkCom();
+          var link = (IShellLinkW)shellLinkObj;
+          link.SetPath(exePath);
+          link.SetArguments("-ToastActivated");
+          link.SetWorkingDirectory(Path.GetDirectoryName(exePath) ?? "");
+
+          var propStore = (IPropertyStore)shellLinkObj;
+          Guid appUserModelFmtId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+
+          var pkeyAumid = new PROPERTYKEY { fmtid = appUserModelFmtId, pid = 5 };
+          var pvAumid = new PROPVARIANT { vt = 31, val1 = Marshal.StringToCoTaskMemUni(DEFAULT_AUMID) };
+          try {
+            propStore.SetValue(ref pkeyAumid, ref pvAumid);
+          } finally {
+            PropVariantClear(ref pvAumid);
+          }
+
+          var pkeyClsid = new PROPERTYKEY { fmtid = appUserModelFmtId, pid = 26 };
+          IntPtr clsidBuf = Marshal.AllocCoTaskMem(16);
+          Marshal.Copy(new Guid(ACTIVATOR_CLSID).ToByteArray(), 0, clsidBuf, 16);
+          var pvClsid = new PROPVARIANT { vt = 72, val1 = clsidBuf };
+          try {
+            propStore.SetValue(ref pkeyClsid, ref pvClsid);
+          } finally {
+            PropVariantClear(ref pvClsid);
+          }
+
+          propStore.Commit();
+          var persistFile = (IPersistFile)shellLinkObj;
+          persistFile.Save(shortcutPath, true);
+        } finally {
+          if (shellLinkObj != null && Marshal.IsComObject(shellLinkObj)) {
+            Marshal.ReleaseComObject(shellLinkObj);
+          }
+        }
+      } catch {
+        // Best-effort registration; fallback AUMID remains available if restricted
+      }
+    }
+
     private static void HandleShow(Dictionary<string, object> msg) {
       string id = GetString(msg, "id", "");
       string tag = GetString(msg, "tag", "");
       string group = GetString(msg, "group", "agy-notify");
-      string aumid = GetString(msg, "aumid", "electron.app.Antigravity");
+      string aumid = GetString(msg, "aumid", DEFAULT_AUMID);
       string fallbackAumid = GetString(msg, "fallbackAumid", "");
       string xml = GetString(msg, "xml", "");
       int expireSeconds = GetInt(msg, "expireSeconds", 0);
@@ -692,33 +954,37 @@ namespace AgyNotifyToastHost {
 
         string capturedTag = tag;
         toast.Activated += (sender, obj) => {
-          ToastNotification removed;
-          ActiveToasts.TryRemove(capturedTag, out removed);
-          string arguments = "";
-          var userInput = new Dictionary<string, string>();
-          var args = obj as ToastActivatedEventArgs;
-          if (args != null) {
-            arguments = args.Arguments ?? "";
-            if (args.UserInput != null) {
-              foreach (KeyValuePair<string, object> kv in args.UserInput) {
-                userInput[kv.Key] = kv.Value != null ? kv.Value.ToString() : "";
-              }
+          try {
+            ToastNotification removed;
+            ActiveToasts.TryRemove(capturedTag, out removed);
+            string arguments = "";
+            var userInput = new Dictionary<string, string>();
+            var args = obj as ToastActivatedEventArgs;
+            if (args != null) {
+              arguments = args.Arguments ?? "";
+              try {
+                if (args.UserInput != null) {
+                  foreach (KeyValuePair<string, object> kv in args.UserInput) {
+                    userInput[kv.Key] = kv.Value != null ? kv.Value.ToString() : "";
+                  }
+                }
+              } catch { }
             }
+            EmitActivatedOnce(capturedTag, arguments, userInput, "winrt_event");
+          } catch (Exception ex) {
+            var errEv = new Dictionary<string, object>();
+            errEv["event"] = "activated_error";
+            errEv["tag"] = capturedTag;
+            errEv["error"] = ex.Message;
+            Emit(errEv);
           }
-          if (string.IsNullOrEmpty(arguments) || arguments.IndexOf("action=focus", StringComparison.OrdinalIgnoreCase) >= 0) {
-            FocusAntigravityWindow();
-          }
-          var ev = new Dictionary<string, object>();
-          ev["event"] = "activated";
-          ev["tag"] = capturedTag;
-          ev["arguments"] = arguments;
-          ev["userInput"] = userInput;
-          Emit(ev);
         };
 
         toast.Dismissed += (sender, args) => {
-          ToastNotification removed;
-          ActiveToasts.TryRemove(capturedTag, out removed);
+          if (args == null || args.Reason != ToastDismissalReason.TimedOut) {
+            ToastNotification removed;
+            ActiveToasts.TryRemove(capturedTag, out removed);
+          }
           var ev = new Dictionary<string, object>();
           ev["event"] = "dismissed";
           ev["tag"] = capturedTag;
@@ -739,6 +1005,13 @@ namespace AgyNotifyToastHost {
           Emit(ev);
         };
 
+        if (ActiveToasts.Count > 50) {
+          foreach (string oldKey in ActiveToasts.Keys) {
+            if (ActiveToasts.Count <= 40) break;
+            ToastNotification pruned;
+            ActiveToasts.TryRemove(oldKey, out pruned);
+          }
+        }
         ActiveToasts[capturedTag] = toast;
 
         string usedAumid = aumid;
@@ -777,7 +1050,7 @@ namespace AgyNotifyToastHost {
     private static void HandleDismiss(Dictionary<string, object> msg) {
       string id = GetString(msg, "id", "");
       string group = GetString(msg, "group", "agy-notify");
-      string aumid = GetString(msg, "aumid", "electron.app.Antigravity");
+      string aumid = GetString(msg, "aumid", DEFAULT_AUMID);
       string fallbackAumid = GetString(msg, "fallbackAumid", "");
       var tags = new List<string>();
       object rawTags;
@@ -825,43 +1098,76 @@ namespace AgyNotifyToastHost {
     public static int Main(string[] args) {
       Console.InputEncoding = new UTF8Encoding(false);
       Console.OutputEncoding = new UTF8Encoding(false);
-      var serializer = new JavaScriptSerializer();
 
-      string line;
-      while ((line = Console.In.ReadLine()) != null) {
-        string trimmed = line.Trim();
-        if (trimmed.Length == 0) continue;
-        Dictionary<string, object> msg = null;
-        try {
-          msg = serializer.Deserialize<Dictionary<string, object>>(trimmed);
-        } catch {
-          continue;
+      CoInitializeEx(IntPtr.Zero, 0);
+      string exePath = "";
+      try {
+        exePath = Process.GetCurrentProcess().MainModule.FileName;
+      } catch { }
+      EnsureToastActivatorRegistered(exePath);
+
+      uint regCookie = 0;
+      Guid clsid = new Guid(ACTIVATOR_CLSID);
+      var factory = new ToastActivatorFactory();
+      int regHr = CoRegisterClassObject(ref clsid, factory, 4 /* CLSCTX_LOCAL_SERVER */, 1 /* REGCLS_MULTIPLEUSE */, out regCookie);
+
+      bool isToastActivatedLaunch = false;
+      if (args != null) {
+        for (int i = 0; i < args.Length; i++) {
+          if (string.Equals(args[i], "-ToastActivated", StringComparison.OrdinalIgnoreCase)) {
+            isToastActivatedLaunch = true;
+            break;
+          }
         }
-        if (msg == null) continue;
-        string cmd = GetString(msg, "cmd", "");
-        if (cmd == "show") {
-          HandleShow(msg);
-        } else if (cmd == "dismiss") {
-          HandleDismiss(msg);
-        } else if (cmd == "check_audio") {
-          HandleCheckAudio(msg);
-        } else if (cmd == "fix_audio") {
-          HandleFixAudio(msg);
-        } else if (cmd == "play_sound") {
-          HandlePlaySound(msg);
-        } else if (cmd == "focus") {
-          bool ok = FocusAntigravityWindow();
-          var res = new Dictionary<string, object>();
-          res["event"] = "focus_done";
-          res["id"] = GetString(msg, "id", "");
-          res["ok"] = ok;
-          Emit(res);
-        } else if (cmd == "ping") {
-          var res = new Dictionary<string, object>();
-          res["event"] = "pong";
-          res["id"] = GetString(msg, "id", "");
-          res["ok"] = true;
-          Emit(res);
+      }
+
+      try {
+        if (isToastActivatedLaunch) {
+          ComActivatedEvent.WaitOne(2500);
+          return 0;
+        }
+
+        var serializer = new JavaScriptSerializer();
+        string line;
+        while ((line = Console.In.ReadLine()) != null) {
+          string trimmed = line.Trim();
+          if (trimmed.Length == 0) continue;
+          Dictionary<string, object> msg = null;
+          try {
+            msg = serializer.Deserialize<Dictionary<string, object>>(trimmed);
+          } catch {
+            continue;
+          }
+          if (msg == null) continue;
+          string cmd = GetString(msg, "cmd", "");
+          if (cmd == "show") {
+            HandleShow(msg);
+          } else if (cmd == "dismiss") {
+            HandleDismiss(msg);
+          } else if (cmd == "check_audio") {
+            HandleCheckAudio(msg);
+          } else if (cmd == "fix_audio") {
+            HandleFixAudio(msg);
+          } else if (cmd == "play_sound") {
+            HandlePlaySound(msg);
+          } else if (cmd == "focus") {
+            bool ok = FocusAntigravityWindow();
+            var res = new Dictionary<string, object>();
+            res["event"] = "focus_done";
+            res["id"] = GetString(msg, "id", "");
+            res["ok"] = ok;
+            Emit(res);
+          } else if (cmd == "ping") {
+            var res = new Dictionary<string, object>();
+            res["event"] = "pong";
+            res["id"] = GetString(msg, "id", "");
+            res["ok"] = true;
+            Emit(res);
+          }
+        }
+      } finally {
+        if (regHr == 0 && regCookie != 0) {
+          CoRevokeClassObject(regCookie);
         }
       }
       return 0;

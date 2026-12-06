@@ -198,7 +198,7 @@ test('createBridgeServer handles interactive Win32 toast show, nonce-guarded app
     assert.ok(xml.includes('允许一次'));
     assert.ok(xml.includes('拒绝'));
     assert.ok(xml.includes('<audio silent="true"/>'));
-    assert.equal(shownToasts[0].expireSeconds, 10);
+    assert.equal(shownToasts[0].expireSeconds, 60);
 
     const nonceMatch = xml.match(/nonce=([a-f0-9]+)/);
     assert.ok(nonceMatch);
@@ -233,6 +233,7 @@ test('createBridgeServer handles interactive Win32 toast show, nonce-guarded app
       })
     });
     const nonce2 = shownToasts[1].xml.match(/nonce=([a-f0-9]+)/)[1];
+    assert.equal(shownToasts[1].expireSeconds, 10);
     const replyRes = await handleToastActivated({
       tag: shownToasts[1].tag,
       params: new URLSearchParams(`action=reply&conv=conv-target&nonce=${nonce2}`),
@@ -412,6 +413,117 @@ test('createBridgeServer handles /audio-check, /audio-fix, /cache-sound, indepen
     assert.equal(ev2.localResult.transport, 'win32_foreground_toast');
     assert.equal(ev2.localResult.sound, 'independent_audio');
     assert.equal(shownToasts[1].xml.includes('<input'), false);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createBridgeServer enriches title/isSubagent from CDP getConversationMeta and acks async hook requests immediately', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-enrich-'));
+  saveConfig(
+    {
+      language: 'zh-CN',
+      events: { ignoreSubagents: true },
+      local: { quietPolicy: 'always', interactiveToast: false },
+      external: {
+        enabled: true,
+        respectQuietPolicy: false,
+        events: { needsYou: true, replyFinished: true, error: true },
+        webhook: { enabled: true, url: 'https://slow.example.test/hook' }
+      }
+    },
+    tmpDir
+  );
+
+  const sentOs = [];
+  const metaByConv = {
+    'conv-main': { title: 'Real Main Conversation', isSubagent: false },
+    'conv-sub': { title: 'Child Research Agent', isSubagent: true }
+  };
+
+  const fakeSession = {
+    client: {
+      closed: false,
+      evaluate: async (expr) => {
+        if (expr.includes('getWindowState')) {
+          return { isFocused: false, visibilityState: 'hidden', activeConversationId: '' };
+        }
+        if (expr.includes('showNotification')) {
+          return null;
+        }
+        const m = expr.match(/getConversationMeta\?\.\("([^"]+)"\)/);
+        if (m) {
+          return metaByConv[m[1]] || null;
+        }
+        return { ok: true };
+      }
+    }
+  };
+
+  const { server, token } = createBridgeServer({
+    dataDir: tmpDir,
+    token: 'tok-enrich',
+    getCdpSessions: () => [fakeSession],
+    osNotifiers: {
+      send: async (opts) => {
+        sentOs.push(opts);
+        return { ok: true };
+      },
+      dismiss: async () => ({ ok: true }),
+      getForeground: () => ({ isFocused: false, processName: '' }),
+      focusWindow: async () => ({ ok: true })
+    },
+    fetchImpl: async () => {
+      await new Promise((r) => setTimeout(r, 400));
+      return { ok: true, status: 200, text: async () => 'ok' };
+    }
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Subagent event is filtered out once enriched via CDP getConversationMeta
+    const subRes = await fetch(`${base}/event`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-notify-token': token },
+      body: JSON.stringify({
+        category: 'reply_finished',
+        subtype: 'completed',
+        conversationId: 'conv-sub',
+        summary: 'Subagent done'
+      })
+    }).then((r) => r.json());
+    assert.equal(subRes.ok, true);
+    assert.equal(subRes.reason, 'subagent_ignored');
+    assert.equal(sentOs.length, 0);
+
+    // 2. Async hook request returns accepted immediately (< 150ms) despite 400ms webhook
+    const t0 = Date.now();
+    const asyncRes = await fetch(`${base}/event`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-agy-notify-token': token,
+        'x-agy-notify-async': '1'
+      },
+      body: JSON.stringify({
+        category: 'reply_finished',
+        subtype: 'completed',
+        conversationId: 'conv-main',
+        summary: 'All finished'
+      })
+    }).then((r) => r.json());
+    const elapsed = Date.now() - t0;
+    assert.deepEqual(asyncRes, { ok: true, accepted: true });
+    assert.ok(elapsed < 200, `Expected fast async ack, got ${elapsed}ms`);
+
+    // Wait for background dispatch to finish and verify enriched title
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(sentOs.length, 1);
+    assert.ok(sentOs[0].title.includes('Real Main Conversation'));
   } finally {
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

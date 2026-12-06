@@ -245,6 +245,19 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function sanitizeTargetLabel(target) {
+  const title = String(target?.title || '').trim();
+  if (title) return title;
+  const rawUrl = String(target?.url || '').trim();
+  if (!rawUrl) return 'unknown';
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return rawUrl.split(/[?#]/)[0] || 'unknown';
+  }
+}
+
 const ALLOWED_SOUND_FILES = {
   '/antigravityActionRequired.mp3': 'antigravityActionRequired.mp3',
   '/antigravityCascadeDone.mp3': 'antigravityCascadeDone.mp3'
@@ -299,6 +312,7 @@ export function createBridgeServer({
 } = {}) {
   const emitLog = typeof onLog === 'function' ? onLog : () => {};
   const dedupeCache = new DedupeCache(3000);
+  const convMetaCache = new Map(); // conversationId -> { title, isSubagent, expiresAt }
   const pendingActions = new Map(); // nonce -> { conversationId, subtype, summary, expiresAt }
   let cachedConfig = loadConfig(dataDir);
 
@@ -454,7 +468,9 @@ export function createBridgeServer({
       });
 
       const rawSec = Number(payload.autoDismissSeconds) || 0;
-      const expireSeconds = payload.autoDismissMode === 'on_focus' ? 0 : rawSec;
+      const effectiveSec =
+        rawSec > 0 && payload.subtype === 'approval' ? Math.max(rawSec, 60) : rawSec;
+      const expireSeconds = payload.autoDismissMode === 'on_focus' ? 0 : effectiveSec;
 
       const toastRes = await toastHost.show({
         tag: payload.tag,
@@ -535,12 +551,60 @@ export function createBridgeServer({
     return { ok: Boolean(osRes?.ok), transport: 'os_fallback', error: osRes?.error || '' };
   }
 
+  async function enrichEventFromCdp(rawEvent) {
+    const convId = String(rawEvent?.conversationId || '').trim();
+    if (!convId) return rawEvent;
+    if (rawEvent.conversationTitle && typeof rawEvent.isSubagent === 'boolean') {
+      return rawEvent;
+    }
+
+    const now = Date.now();
+    for (const [k, v] of convMetaCache.entries()) {
+      if (v.expiresAt <= now) convMetaCache.delete(k);
+    }
+
+    let meta = convMetaCache.get(convId) || null;
+    if (!meta) {
+      const sessions = getCdpSessions();
+      for (const s of sessions) {
+        try {
+          const res = await s.client.evaluate(
+            `window.__agyNotifyProbe?.getConversationMeta?.(${JSON.stringify(convId)})`
+          );
+          if (res && typeof res === 'object' && (res.title || res.isSubagent)) {
+            meta = {
+              title: String(res.title || ''),
+              isSubagent: Boolean(res.isSubagent),
+              expiresAt: now + 15000
+            };
+            if (convMetaCache.size >= 100) {
+              const firstKey = convMetaCache.keys().next().value;
+              if (firstKey !== undefined) convMetaCache.delete(firstKey);
+            }
+            convMetaCache.set(convId, meta);
+            break;
+          }
+        } catch {
+          // Ignore stale or unsupported target
+        }
+      }
+    }
+
+    if (!meta) return rawEvent;
+    return {
+      ...rawEvent,
+      conversationTitle: rawEvent.conversationTitle || meta.title || '',
+      isSubagent: Boolean(rawEvent.isSubagent || meta.isSubagent)
+    };
+  }
+
   async function handleEvent(rawEvent) {
     const cfg = reloadConfig();
+    const enrichedEvent = await enrichEventFromCdp(rawEvent);
     const windowState = await queryWindowState();
     const evaluation = evaluateNotification({
       config: cfg,
-      event: rawEvent,
+      event: enrichedEvent,
       windowState,
       dedupeCache
     });
@@ -686,6 +750,7 @@ export function createBridgeServer({
     }
     const targetConv = conversationId || meta.conversationId || '';
 
+    let lastResult = null;
     for (const s of getCdpSessions()) {
       try {
         if (targetConv) {
@@ -705,9 +770,31 @@ export function createBridgeServer({
           decision: decision === 'reject' ? 'reject' : 'allow_once',
           expectedSummary: meta.summary || ''
         });
-        const res = await s.client.evaluate(
-          `window.__agyNotifyProbe?.clickApprovalAction?.(${clickArg})`
-        );
+        let res = null;
+        let restoredWindow = false;
+        for (let attempt = 0; attempt < 5; attempt++) {
+          res = await s.client.evaluate(
+            `window.__agyNotifyProbe?.clickApprovalAction?.(${clickArg})`
+          );
+          if (res?.ok) break;
+          lastResult = res;
+          if (attempt === 1 && !restoredWindow && toastHost && toastHost.isAvailable()) {
+            restoredWindow = true;
+            await toastHost.focus().catch(() => {});
+            if (targetConv) {
+              await s.client
+                .evaluate(
+                  `window.__agyNotifyProbe?.focusConversation?.(${JSON.stringify(targetConv)})`
+                )
+                .catch(() => {});
+            }
+            await sleep(300);
+            continue;
+          }
+          if (attempt < 4) {
+            await sleep(200);
+          }
+        }
         if (res?.ok) {
           emitLog({
             level: 'INFO',
@@ -719,8 +806,8 @@ export function createBridgeServer({
           await handleDismiss({});
           return { ok: true, ...res };
         }
-      } catch {
-        // Try next session
+      } catch (err) {
+        lastResult = { ok: false, reason: err?.message || 'cdp_eval_error' };
       }
     }
     emitLog({
@@ -728,7 +815,12 @@ export function createBridgeServer({
       code: 'ERR_APPROVE_BTN_NOT_FOUND',
       component: 'cdp-bridge',
       message: 'Approval button not found in active renderer',
-      details: { decision, conversationId: targetConv }
+      details: {
+        decision,
+        conversationId: targetConv,
+        reason: lastResult?.reason || '',
+        ...(lastResult?.diagnostics ? { diagnostics: lastResult.diagnostics } : {})
+      }
     });
     return { ok: false, error: 'approval_button_not_found' };
   }
@@ -979,6 +1071,18 @@ export function createBridgeServer({
 
     try {
       if (req.method === 'POST' && req.url === '/event') {
+        if (req.headers['x-agy-notify-async'] === '1') {
+          void handleEvent(body).catch((err) => {
+            emitLog({
+              level: 'ERROR',
+              code: 'ERR_EVENT_ASYNC',
+              component: 'cdp-bridge',
+              message: err?.message || String(err),
+              details: { errCode: err?.code || '' }
+            });
+          });
+          return sendJson(200, { ok: true, accepted: true });
+        }
         return sendJson(200, await handleEvent(body));
       }
       if (req.method === 'POST' && req.url === '/test-local') {
@@ -1152,88 +1256,97 @@ async function runDaemon() {
     }).catch(() => {});
   }
 
+  let syncInFlight = false;
   async function syncCdpTargets() {
-    if (!probeSource) return;
-    const cfg = loadConfig(DATA_DIR);
-    const endpoints = resolveChannelEndpoints();
-    const discoveredTargets = [];
+    if (!probeSource || syncInFlight) return;
+    syncInFlight = true;
+    try {
+      const cfg = loadConfig(DATA_DIR);
+      const endpoints = resolveChannelEndpoints();
+      const discoveredTargets = [];
 
-    for (const ep of endpoints) {
-      if (!ep.channelInstalled) continue;
-      const ports = new Set();
-      const portFromFile = readPortFile(ep.portFile);
-      if (portFromFile) ports.add(portFromFile);
-      ports.add(ep.fallbackPort);
+      for (const ep of endpoints) {
+        if (!ep.channelInstalled) continue;
+        const ports = new Set();
+        const portFromFile = readPortFile(ep.portFile);
+        if (portFromFile) ports.add(portFromFile);
+        ports.add(ep.fallbackPort);
 
-      for (const port of ports) {
-        const list = await fetchTargets(port);
-        for (const t of list) {
-          if (isTargetAppPage(t)) discoveredTargets.push(t);
-        }
-        if (list.length > 0) break;
-      }
-    }
-
-    const activeWsUrls = new Set(discoveredTargets.map((t) => t.webSocketDebuggerUrl));
-    for (const [wsUrl, session] of attached.entries()) {
-      if (!activeWsUrls.has(wsUrl) || session.client.closed) {
-        session.client.close();
-        attached.delete(wsUrl);
-      }
-    }
-
-    for (const target of discoveredTargets) {
-      const wsUrl = target.webSocketDebuggerUrl;
-      if (attached.has(wsUrl)) {
-        const existing = attached.get(wsUrl);
-        const alive = await existing.client
-          .evaluate("window.__agyNotifyProbe?.version === '1.6.0'")
-          .catch(() => false);
-        if (alive) continue;
-        existing.client.close();
-        attached.delete(wsUrl);
-      }
-
-      const client = new CdpClient(wsUrl);
-      client.onBindingCalled = (params) => {
-        if (params?.name !== '__agyNotifyBridgeSend') return;
-        try {
-          const msg = JSON.parse(String(params.payload || '{}'));
-          const route = msg?.route;
-          const body = msg?.body || {};
-          if (route === '/event') {
-            void handleEvent(body);
-          } else if (route === '/dismiss') {
-            void handleDismiss(body);
-          } else if (route === '/focus') {
-            void handleFocus(body);
-          } else if (route === '/cache-sound') {
-            handleCacheSound(body);
+        for (const port of ports) {
+          const list = await fetchTargets(port);
+          for (const t of list) {
+            if (isTargetAppPage(t)) discoveredTargets.push(t);
           }
-        } catch (err) {
-          appendLog('WARN', `CDP binding dispatch failed: ${err?.message || err}`);
+          if (list.length > 0) break;
         }
-      };
-      try {
-        await client.connect();
-        await client.send('Page.enable').catch(() => {});
-        await client.send('Runtime.enable').catch(() => {});
-        await client.send('Runtime.addBinding', { name: '__agyNotifyBridgeSend' }).catch(() => {});
-        const initCfg = JSON.stringify({ bridgeUrl, bridgeToken: token, config: cfg });
-        const bootExpr = `${probeSource}\n;window.__agyNotifyProbe?.configure?.(${initCfg});`;
-        await client.send('Page.addScriptToEvaluateOnNewDocument', { source: bootExpr }).catch(() => {});
-        await client.evaluate(bootExpr);
-        attached.set(wsUrl, { client, targetId: target.id });
-        appendLog('INFO', `Attached CDP target: ${target.title || target.url}`, {
-          code: 'CDP_ATTACHED'
-        });
-      } catch (err) {
-        appendLog('WARN', `Failed to attach CDP target: ${err?.message || err}`, {
-          code: 'ERR_CDP_ATTACH',
-          details: { target: target.title || target.url, errCode: err?.code || '' }
-        });
-        client.close();
       }
+
+      const activeWsUrls = new Set(discoveredTargets.map((t) => t.webSocketDebuggerUrl));
+      for (const [wsUrl, session] of attached.entries()) {
+        if (!activeWsUrls.has(wsUrl) || session.client.closed) {
+          session.client.close();
+          attached.delete(wsUrl);
+        }
+      }
+
+      for (const target of discoveredTargets) {
+        const wsUrl = target.webSocketDebuggerUrl;
+        if (attached.has(wsUrl)) {
+          const existing = attached.get(wsUrl);
+          const alive = await existing.client
+            .evaluate("window.__agyNotifyProbe?.version === '1.9.0'")
+            .catch(() => false);
+          if (alive) continue;
+          existing.client.close();
+          attached.delete(wsUrl);
+        }
+
+        const client = new CdpClient(wsUrl);
+        client.onBindingCalled = (params) => {
+          if (params?.name !== '__agyNotifyBridgeSend') return;
+          try {
+            const msg = JSON.parse(String(params.payload || '{}'));
+            const route = msg?.route;
+            const body = msg?.body || {};
+            if (route === '/event') {
+              void handleEvent(body);
+            } else if (route === '/dismiss') {
+              void handleDismiss(body);
+            } else if (route === '/focus') {
+              void handleFocus(body);
+            } else if (route === '/cache-sound') {
+              handleCacheSound(body);
+            }
+          } catch (err) {
+            appendLog('WARN', `CDP binding dispatch failed: ${err?.message || err}`);
+          }
+        };
+        try {
+          await client.connect();
+          await client.send('Page.enable').catch(() => {});
+          await client.send('Runtime.enable').catch(() => {});
+          await client.send('Runtime.addBinding', { name: '__agyNotifyBridgeSend' }).catch(() => {});
+          const initCfg = JSON.stringify({ bridgeUrl, bridgeToken: token, config: cfg });
+          const bootExpr = `${probeSource}\n;window.__agyNotifyProbe?.configure?.(${initCfg});`;
+          await client.send('Page.addScriptToEvaluateOnNewDocument', { source: bootExpr }).catch(() => {});
+          await client.evaluate(bootExpr);
+          if (attached.has(wsUrl)) {
+            attached.get(wsUrl)?.client?.close?.();
+          }
+          attached.set(wsUrl, { client, targetId: target.id });
+          appendLog('INFO', `Attached CDP target: ${sanitizeTargetLabel(target)}`, {
+            code: 'CDP_ATTACHED'
+          });
+        } catch (err) {
+          appendLog('WARN', `Failed to attach CDP target: ${err?.message || err}`, {
+            code: 'ERR_CDP_ATTACH',
+            details: { target: sanitizeTargetLabel(target), errCode: err?.code || '' }
+          });
+          client.close();
+        }
+      }
+    } finally {
+      syncInFlight = false;
     }
   }
 

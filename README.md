@@ -17,7 +17,7 @@
    - **通知内直接回复**：通知卡片内置回复输入框与 **「发送」** 按钮，不用切回客户端即可直接向 Agent 发送指令。  
    - **快捷审批**：审批类通知附带 **「允许一次 / 拒绝」** 按钮（带 5 分钟一次性 `nonce` 防重放，且严格排除「总是允许」，避免误授永久权限）。
 3. **防骚扰与隐私保护**  
-   默认采用 **「仅当前对话静默」** 策略，避免正在盯屏的对话反复弹窗；支持定时（默认 `10s`）与切回窗口自动收起残留通知。投屏、录屏或接入公共群组时，可分别对本地弹窗与外部推送开启「隐藏细节」。
+   默认 **「总是提醒」**，也可一键切换为 **「仅当前对话静默」** 或 **「仅后台窗口提醒」**，避免正在盯屏的对话反复弹窗；支持定时（默认 `10s`）与切回窗口自动收起残留通知。投屏、录屏或接入公共群组时，可分别对本地弹窗与外部推送开启「隐藏细节」。
 4. **离桌手机与群组转发**  
    支持将关键状态转发到 **Discord**、**Bark (iOS)**、**Gotify** 或任意自定义 `POST JSON Webhook`。
 5. **零侵入安全边界**  
@@ -28,10 +28,11 @@
 ## 核心功能一览
 
 - **事件覆盖**：
-  - `needs_you`：工具审批卡片（CDP 实机扫描）、Artifact 方案确认（`PostToolUse` `RequestFeedback`）、向用户提问（`PreToolUse` `ask_question`）。
+  - `needs_you`：工具审批卡片（CDP 实机扫描，**已适配 Antigravity 2.38.0+ 内联权限卡片与主聊天权限停靠栏**，支持中英文按钮文案）、Artifact 方案确认（`PostToolUse` `RequestFeedback`）、向用户提问（`PreToolUse` `ask_question`）。
+  - **后台会话审批**：轮询全部对话的 `waitingSteps`，非当前打开的对话发生审批时同样提醒。
   - `reply_finished`：对话回复结束（`Stop` 钩子，自动提取末尾摘要，跳过用户主动取消 `USER_CANCELED`）。
   - `error`：`ERROR`、`MAX_INVOCATIONS`、`MAX_FORCED_INVOCATIONS`、`MAX_TOKEN_BUDGET_EXCEEDED` 等异常中断。
-  - 支持忽略子代理内部步骤（`events.ignoreSubagents`，默认开启）。
+  - 通知标题自动带上真实对话名称（CDP `GetConversation` 补全，失败回退侧边栏名称），并识别子代理会话，可通过 `events.ignoreSubagents`（默认开启）忽略子代理内部步骤。
 - **原生音效与去重**：
   - 通过 CDP 同源拉取并缓存 Antigravity 客户端内置 MP3（`/antigravityActionRequired.mp3` 与 `/antigravityCascadeDone.mp3`），同时将系统 Toast 设为 `<audio silent="true"/>`，不再响 Windows 默认提示音。
   - 自动拦截客户端 `window.fetch` 对内置提示音的重复拉取（不影响 `/voices/` 等其他音频），配合 2 秒同音效冷却时间，彻底消除双响。
@@ -62,7 +63,7 @@
 `agy-notify` 采用三层混合架构，开箱即用，并在检测到 Antigravity CDP 调试端口时自动升级能力：
 
 1. **原生插件层（`plugin.json` + `hooks.json` + MCP App UI）**
-   - `hooks/dispatch.mjs` 处理 `PreToolUse`（仅匹配 `ask_question`）、`PostToolUse`（匹配 `write_file|edit_file` 且 `RequestFeedback: true`）与 `Stop`，`< 1.2s` 内 fail-open 返回，绝不阻塞智能体运行。
+   - `hooks/dispatch.mjs` 处理 `PreToolUse`（仅匹配 `ask_question`）、`PostToolUse`（匹配 `write_file|edit_file` 且 `RequestFeedback: true`）与 `Stop`，事件投递采用异步确认，fail-open 返回，绝不阻塞智能体运行。
    - `mcp/server.mjs` 提供 `open_notify_settings` 与页面内部状态读写/测试工具，UI 单文件内联打包至 `ui/settings.html`。
 2. **静默桌面 CDP 桥接守护进程（`daemon/cdp-bridge.mjs` + `daemon/renderer-probe.js`）**
    - 监听本地回环随机端口（信息写入 `bridge.json` 并受 `x-agy-notify-token` 校验与回环 CORS 白名单保护）。
@@ -70,6 +71,7 @@
 3. **Windows 原生 WinRT Toast 宿主（`notifiers/win32-toast-host.cs` → `win32-toast-host.exe`）**
    - 构建时自动调用 Windows 自带的 `.NET Framework 4.8` 编译器（`csc.exe`）编译为轻量常驻进程，通过 stdin/stdout JSON 行协议与 `cdp-bridge.mjs` 通信。
    - 保活 `ToastNotification` 实例以接收 `Activated` / `Dismissed` / `Failed` 事件，并在激活回调中借助 `AttachThreadInput` + `SetForegroundWindow` 稳定拉起 Antigravity 窗口。
+   - 以独立身份 **`Antigravity Notify Me`**（AUMID `Antigravity.NotifyMe`）发送通知，自动注册开始菜单快捷方式与 COM 激活器，通知进入操作中心后点击 / 回复 / 审批依然有效；卸载时一并清理。
    - 未连接 CDP 时自动降级为操作系统原生通知（Windows WinRT Toast / macOS `osascript` / Linux `notify-send`）。
 
 ---
@@ -77,6 +79,7 @@
 ## 平台支持与环境要求
 
 - **运行环境**：**Node.js >= 22.0.0**
+- **Antigravity 版本**：已适配 **2.38.0+** 新版权限审批界面，同时兼容旧版按钮式审批卡片。
 - **Windows 10 / 11（完整支持）**：
   - 构建需系统自带 `.NET Framework 4.8`（`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 及系统 `WinMetadata`，无需额外安装 Visual Studio / .NET SDK）。
   - 安装脚本会自动注册并启动登录计划任务 `AgyNotifyCdpBridge`（失败时自动降级为 `HKCU\...\Run`）。
@@ -107,6 +110,14 @@ curl -fsSL https://raw.githubusercontent.com/wain1911/agy-notify/main/scripts/in
 ### 方式二：下载源码后双击安装（Windows）
 
 直接双击仓库根目录的 **[install.bat](install.bat)** 即可全自动完成环境检测、构建、部署、声音自检与测试通知；卸载可双击 **[uninstall.bat](uninstall.bat)**。
+
+命令行调用时可附加参数：
+
+```bat
+install.bat --rebuild     :: 强制重新 npm install 并构建（更新源码后使用）
+install.bat --no-pause    :: 结束时不暂停（适合脚本 / CI）
+uninstall.bat --no-pause
+```
 
 ### 方式三：开发者手动命令
 
@@ -154,6 +165,7 @@ node scripts/uninstall.mjs --purge-data
 | `APPROVE_CLICKED` / `REPLY_SENT` | `INFO` | 已通过 CDP 点击审批按钮或向输入框发送回复 |
 | `ERR_TOAST_SHOW` / `ERR_TOAST_FAILED` | `ERROR` | WinRT Toast 展示或触发失败，附带十六进制 `HRESULT`（如 `0x80070490`） |
 | `ERR_TOAST_HOST_EXIT` / `ERR_TOAST_HOST_SPAWN` | `ERROR` | `win32-toast-host.exe` 异常退出或拉起失败 |
+| `ERR_TOAST_ACTIVATED_HOST` | `ERROR` | 通知被点击后宿主处理激活（COM 激活器 / 参数解析）失败 |
 | `ERR_APPROVE_NONCE` / `ERR_REPLY_NONCE` | `WARN` | 按钮/回复携带的一次性 `nonce` 已过期（超过 5 分钟）或被重复使用 |
 | `ERR_APPROVE_BTN_NOT_FOUND` / `ERR_REPLY_INPUT_NOT_FOUND` | `ERROR` | 目标页面未找到匹配的审批按钮或聊天输入框（卡片可能已被手动处理） |
 | `ERR_CDP_ATTACH` / `ERR_HOOK_DISPATCH` | `WARN`/`ERROR` | CDP 目标附着失败或 Hook 调度异常（Hook 会记录后自动 fail-open） |
@@ -189,7 +201,9 @@ npm run build
 npm test
 ```
 
-当前测试套件（`node --test test/*.test.mjs`）共包含 **25 项单元测试**，覆盖配置归一化与原子写入、策略评估与防骚扰、外部通道转发、Hook 载荷映射与 CLI 契约、MCP App 服务与资源打包、WinRT XML 构建、渲染器探针 DOM 识别/音效去重，以及交互式 Bridge 审批与内联回复。
+当前测试套件（`node --test test/*.test.mjs`）共包含 **38 项单元测试**，覆盖配置归一化与原子写入、策略评估与防骚扰、外部通道转发、Hook 载荷映射与 CLI 契约、回复摘要提取、MCP App 服务与资源打包、WinRT XML 构建、渲染器探针 DOM 识别（含 Antigravity 2.38.0+ 权限卡片 / 停靠栏、后台会话审批轮询）与音效去重，以及交互式 Bridge 审批、内联回复与会话标题补全。
+
+更新历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 

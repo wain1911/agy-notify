@@ -103,6 +103,8 @@ function createProbeHarness({
       hash: '',
       href: 'https://127.0.0.1:1234/session/11111111-2222-3333-4444-555555555555'
     },
+    AbortController: globalThis.AbortController,
+    CSS: { escape: (v) => String(v) },
     MutationObserver: MockMutationObserver,
     getComputedStyle: (el) => el._style || { display: 'flex', visibility: 'visible', opacity: '1' },
     ...(Notification ? { Notification } : {}),
@@ -625,6 +627,401 @@ test('renderer-probe protects foreground notification from immediate focus-jitte
   const beforeCalls = harness.bridgeCalls.length;
   harness.triggerFocus();
   assert.equal(harness.bridgeCalls.length, beforeCalls);
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe detects Antigravity 2.38.0 inline-permission-card and clicks scope-1 or deny', () => {
+  const clicked = [];
+  const makeNode = (label, testId) => ({
+    textContent: label,
+    disabled: false,
+    offsetParent: {},
+    getAttribute: (attr) => (attr === 'data-testid' ? testId : null),
+    getBoundingClientRect: () => ({ width: 280, height: 32 }),
+    click: () => clicked.push(testId)
+  });
+
+  const scope1 = makeNode('1 Yes, allow this time', 'inline-permission-scope-1');
+  const scope2 = makeNode('2 Yes, allow in this conversation', 'inline-permission-scope-2');
+  const scope4 = makeNode('3 Yes, always allow', 'inline-permission-scope-4');
+  const deny = makeNode('4 Deny', 'inline-permission-deny');
+  const editor = { value: 'git status && npm test', textContent: '' };
+
+  const card = {
+    offsetParent: {},
+    parentElement: null,
+    getBoundingClientRect: () => ({ width: 420, height: 220 }),
+    querySelector: (sel) => {
+      if (sel === '[data-testid="permission-target-editor"]') return editor;
+      if (sel === '[data-testid="inline-permission-scope-1"]') return scope1;
+      if (sel === '[data-testid="inline-permission-scope-2"]') return scope2;
+      if (sel === '[data-testid="inline-permission-scope-4"]') return scope4;
+      if (sel === '[data-testid="inline-permission-deny"]') return deny;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel.includes('inline-permission-scope-')) return [scope1, scope2, scope4, deny];
+      return [];
+    }
+  };
+
+  const harness = createProbeHarness();
+  const origQSA = harness.document.querySelectorAll;
+  harness.document.querySelectorAll = (sel) => {
+    if (sel === '[data-testid="inline-permission-card"]') return [card];
+    return origQSA(sel);
+  };
+
+  harness.triggerScan();
+  assert.equal(harness.bridgeCalls.length, 1);
+  assert.equal(harness.bridgeCalls[0].route, '/event');
+  assert.equal(harness.bridgeCalls[0].body.category, 'needs_you');
+  assert.equal(harness.bridgeCalls[0].body.subtype, 'approval');
+  assert.equal(harness.bridgeCalls[0].body.summary, 'git status && npm test');
+
+  const allowRes = harness.window.__agyNotifyProbe.clickApprovalAction({
+    decision: 'allow_once',
+    expectedSummary: 'git status'
+  });
+  assert.equal(allowRes.ok, true);
+  assert.equal(allowRes.clickedText, 'Yes, allow this time');
+
+  const denyRes = harness.window.__agyNotifyProbe.clickApprovalAction({ decision: 'reject' });
+  assert.equal(denyRes.ok, true);
+  assert.equal(denyRes.clickedText, 'Deny');
+  assert.deepEqual(clicked, ['inline-permission-scope-1', 'inline-permission-deny']);
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe detects Chinese contextual approval (运行 + 拒绝) and >48 char Yes, allow this time', () => {
+  const cardCn = { parentElement: null, querySelectorAll: () => [] };
+  const btnRunCn = makeButton({ text: '运行', parentElement: cardCn });
+  const btnRejectCn = makeButton({ text: '拒绝', parentElement: cardCn });
+  cardCn.querySelectorAll = (sel) => {
+    if (sel.includes('code')) return [{ textContent: 'ls -la' }];
+    return [btnRunCn, btnRejectCn];
+  };
+
+  const harness = createProbeHarness({ buttons: [btnRunCn, btnRejectCn] });
+  harness.triggerScan();
+  assert.equal(harness.bridgeCalls.length, 1);
+  assert.equal(harness.bridgeCalls[0].body.subtype, 'approval');
+  assert.equal(harness.bridgeCalls[0].body.summary, 'ls -la');
+
+  // Also verify >48 char natural-language allow-once label works
+  const cardLong = { parentElement: null, querySelectorAll: () => [] };
+  const longAllow = makeButton({
+    text: 'Yes, allow downloads from releases.example.com/artifacts for this run',
+    parentElement: cardLong
+  });
+  const longReject = makeButton({ text: 'Deny', parentElement: cardLong });
+  cardLong.querySelectorAll = (sel) => {
+    if (sel.includes('code')) return [{ textContent: 'download artifact' }];
+    return [longAllow, longReject];
+  };
+  harness.setButtons([longAllow, longReject]);
+  harness.triggerScan();
+  assert.equal(harness.bridgeCalls.length, 2);
+  assert.equal(harness.bridgeCalls[1].body.summary, 'download artifact');
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe getConversationMeta resolves title & subagent from GetConversation and falls back to sidebar aria-label', async () => {
+  const convId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const subId = '11111111-1111-1111-1111-111111111111';
+  const fallbackId = '22222222-2222-2222-2222-222222222222';
+
+  const harness = createProbeHarness({
+    nodesBySelector: {
+      [`a[href*="/c/${fallbackId}"]`]: {
+        getAttribute: (attr) => (attr === 'aria-label' ? 'Sidebar Fallback Title' : null)
+      }
+    },
+    fetchImpl: async (url, init) => {
+      if (url === '/product.v1.ConversationService/GetConversation') {
+        const parsed = JSON.parse(init.body);
+        if (parsed.conversationId === convId) {
+          return {
+            ok: true,
+            json: async () => ({
+              id: convId,
+              metadata: { parentConversationId: '' },
+              annotations: { title: 'Main Chat Title' }
+            })
+          };
+        }
+        if (parsed.conversationId === subId) {
+          return {
+            ok: true,
+            json: async () => ({
+              id: subId,
+              metadata: { parentConversationId: convId },
+              state: { summary: 'Subagent task' }
+            })
+          };
+        }
+      }
+      return { ok: false };
+    }
+  });
+  harness.window.__APP_CONFIG__ = { productName: 'antigravity', csrfToken: 'csrf-123' };
+
+  const mainMeta = await harness.window.__agyNotifyProbe.getConversationMeta(convId);
+  assert.deepEqual({ ...mainMeta }, { title: 'Main Chat Title', isSubagent: false });
+
+  const subMeta = await harness.window.__agyNotifyProbe.getConversationMeta(subId);
+  assert.deepEqual({ ...subMeta }, { title: 'Subagent task', isSubagent: true });
+
+  const domMeta = await harness.window.__agyNotifyProbe.getConversationMeta(fallbackId);
+  assert.deepEqual({ ...domMeta }, { title: 'Sidebar Fallback Title', isSubagent: false });
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe detects Antigravity 2.38.0 main chat permission dock and clicks Submit or Skip', () => {
+  const clicked = [];
+
+  const titleEl = {
+    textContent: 'Allow access to C:\\Windows\\system.ini?',
+    offsetParent: {},
+    parentElement: null,
+    getBoundingClientRect: () => ({ width: 320, height: 24 })
+  };
+  const editor = { value: 'C:\\Windows\\system.ini', textContent: '' };
+  const radio1 = { checked: true, click: () => clicked.push('radio-1') };
+  const opt1Text = { textContent: 'Yes, allow this time' };
+  const opt1 = {
+    textContent: '1 Yes, allow this time',
+    querySelector: (sel) => {
+      if (sel === '[data-testid="ask-question-option-text"]') return opt1Text;
+      if (sel.includes('input')) return radio1;
+      return null;
+    }
+  };
+  const continueBtn = {
+    textContent: 'Submit',
+    disabled: false,
+    offsetParent: {},
+    getBoundingClientRect: () => ({ width: 90, height: 30 }),
+    click: () => clicked.push('interaction-continue-button')
+  };
+  const skipBtn = {
+    textContent: 'Skip',
+    disabled: false,
+    offsetParent: {},
+    getBoundingClientRect: () => ({ width: 70, height: 30 }),
+    click: () => clicked.push('interaction-skip-button')
+  };
+
+  const dock = {
+    offsetParent: {},
+    parentElement: null,
+    getBoundingClientRect: () => ({ width: 520, height: 240 }),
+    querySelector: (sel) => {
+      if (sel === '[data-testid="permission-target-editor"]') return editor;
+      if (sel === '[data-testid="permission-title"]') return titleEl;
+      if (sel === '[data-testid="ask-question-option"][data-option-id="1"]') return opt1;
+      if (sel === '[data-testid="interaction-continue-button"]') return continueBtn;
+      if (sel === '[data-testid="interaction-skip-button"]') return skipBtn;
+      return null;
+    }
+  };
+  titleEl.parentElement = dock;
+
+  const harness = createProbeHarness();
+  const origQSA = harness.document.querySelectorAll;
+  harness.document.querySelectorAll = (sel) => {
+    if (sel === '[data-testid="permission-title"]') return [titleEl];
+    return origQSA(sel);
+  };
+
+  harness.triggerScan();
+  assert.equal(harness.bridgeCalls.length, 1);
+  assert.equal(harness.bridgeCalls[0].route, '/event');
+  assert.equal(harness.bridgeCalls[0].body.category, 'needs_you');
+  assert.equal(harness.bridgeCalls[0].body.subtype, 'approval');
+  assert.equal(harness.bridgeCalls[0].body.summary, 'C:\\Windows\\system.ini');
+
+  const allowRes = harness.window.__agyNotifyProbe.clickApprovalAction({
+    decision: 'allow_once',
+    expectedSummary: 'system.ini'
+  });
+  assert.equal(allowRes.ok, true);
+  assert.equal(allowRes.clickedText, 'Submit');
+
+  const rejectRes = harness.window.__agyNotifyProbe.clickApprovalAction({ decision: 'reject' });
+  assert.equal(rejectRes.ok, true);
+  assert.equal(rejectRes.clickedText, 'Skip');
+
+  assert.deepEqual(clicked, ['interaction-continue-button', 'interaction-skip-button']);
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe pollWaitingTrajectories detects background approvals, ignores askQuestion, and deduplicates', async () => {
+  const bgConvId = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
+  const qConvId = 'cccccccc-dddd-eeee-ffff-111111111111';
+
+  let mockTrajectories = {
+    [bgConvId]: {
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      summary: 'Background File Check',
+      trajectoryMetadata: { parentConversationId: '' },
+      waitingSteps: []
+    }
+  };
+
+  const harness = createProbeHarness({
+    fetchImpl: async (url) => {
+      if (url === '/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories') {
+        return {
+          ok: true,
+          json: async () => ({ trajectorySummaries: mockTrajectories })
+        };
+      }
+      return { ok: true, blob: async () => ({ size: 100 }) };
+    }
+  });
+  harness.window.__APP_CONFIG__ = { productName: 'antigravity', csrfToken: 'csrf-traj' };
+
+  // 1. Seed initial state (no waiting steps yet)
+  const seedRes = await harness.window.__agyNotifyProbe.pollWaitingTrajectories();
+  assert.equal(seedRes.ok, true);
+  assert.equal(seedRes.emitted, 0);
+  assert.equal(harness.bridgeCalls.length, 0);
+
+  // 2. New waiting permission step appears in background conversation + askQuestion in another
+  mockTrajectories = {
+    [bgConvId]: {
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      summary: 'Background File Check',
+      trajectoryMetadata: { parentConversationId: '' },
+      waitingSteps: [
+        {
+          stepIndex: 4,
+          step: {
+            requestedInteraction: {
+              permission: {
+                resource: { action: 'read_file', target: 'C:\\Windows\\system.ini' }
+              }
+            }
+          }
+        }
+      ]
+    },
+    [qConvId]: {
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      summary: 'Question Chat',
+      waitingSteps: [
+        {
+          stepIndex: 2,
+          step: { askQuestion: { questions: [{ question: 'Continue?' }] } }
+        }
+      ]
+    }
+  };
+
+  const poll1 = await harness.window.__agyNotifyProbe.pollWaitingTrajectories();
+  assert.equal(poll1.ok, true);
+  assert.equal(poll1.emitted, 1);
+  assert.equal(harness.bridgeCalls.length, 1);
+  assert.equal(harness.bridgeCalls[0].route, '/event');
+  assert.equal(harness.bridgeCalls[0].body.category, 'needs_you');
+  assert.equal(harness.bridgeCalls[0].body.subtype, 'approval');
+  assert.equal(harness.bridgeCalls[0].body.source, 'cdp:trajectories');
+  assert.equal(harness.bridgeCalls[0].body.conversationId, bgConvId);
+  assert.equal(harness.bridgeCalls[0].body.conversationTitle, 'Background File Check');
+  assert.equal(harness.bridgeCalls[0].body.summary, 'C:\\Windows\\system.ini');
+
+  // 3. Same waiting step does not duplicate on subsequent poll
+  const poll2 = await harness.window.__agyNotifyProbe.pollWaitingTrajectories();
+  assert.equal(poll2.ok, true);
+  assert.equal(poll2.emitted, 0);
+  assert.equal(harness.bridgeCalls.length, 1);
+
+  // 4. New stepIndex triggers a fresh notification
+  mockTrajectories[bgConvId].waitingSteps = [
+    {
+      stepIndex: 7,
+      step: { runCommand: { commandLine: 'npm test' } }
+    }
+  ];
+  const poll3 = await harness.window.__agyNotifyProbe.pollWaitingTrajectories();
+  assert.equal(poll3.ok, true);
+  assert.equal(poll3.emitted, 1);
+  assert.equal(harness.bridgeCalls.length, 2);
+  assert.equal(harness.bridgeCalls[1].body.summary, 'npm test');
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe detects deeply nested permission dock (>8 levels) and falls back to ignoreVisibility when minimized', () => {
+  const clicked = [];
+  const editor = { value: 'C:\\Windows\\minimized.ini', textContent: '' };
+  const continueBtn = {
+    textContent: 'Submit',
+    disabled: false,
+    offsetParent: null,
+    getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    click: () => clicked.push('submit')
+  };
+  const skipBtn = {
+    textContent: 'Skip',
+    disabled: false,
+    offsetParent: null,
+    getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    click: () => clicked.push('skip')
+  };
+
+  // Build 11 wrapper parents between titleEl and dock (> 8 levels)
+  const dock = {
+    offsetParent: null,
+    parentElement: null,
+    getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    querySelector: (sel) => {
+      if (sel === '[data-testid="permission-target-editor"]') return editor;
+      if (sel === '[data-testid="interaction-continue-button"]') return continueBtn;
+      if (sel === '[data-testid="interaction-skip-button"]') return skipBtn;
+      return null;
+    }
+  };
+  let chain = dock;
+  for (let i = 0; i < 11; i++) {
+    chain = { parentElement: chain, querySelector: () => null };
+  }
+  const titleEl = {
+    textContent: 'Allow access?',
+    offsetParent: null,
+    parentElement: chain,
+    getBoundingClientRect: () => ({ width: 0, height: 0 })
+  };
+
+  const harness = createProbeHarness();
+  const origQSA = harness.document.querySelectorAll;
+  harness.document.querySelectorAll = (sel) => {
+    if (sel === '[data-testid="permission-title"]') return [titleEl];
+    return origQSA(sel);
+  };
+
+  // Empty diagnostics when missing
+  const origQSA2 = harness.document.querySelectorAll;
+  harness.document.querySelectorAll = () => [];
+  const missingRes = harness.window.__agyNotifyProbe.clickApprovalAction({ decision: 'allow_once' });
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.reason, 'approval_button_not_found');
+  assert.equal(missingRes.diagnostics.cardsFound, 0);
+
+  // Restore minimized deeply nested dock and click via ignoreVisibility fallback
+  harness.document.querySelectorAll = origQSA2;
+  const allowRes = harness.window.__agyNotifyProbe.clickApprovalAction({
+    decision: 'allow_once',
+    expectedSummary: 'minimized.ini'
+  });
+  assert.equal(allowRes.ok, true);
+  assert.equal(allowRes.clickedText, 'Submit');
+  assert.deepEqual(clicked, ['submit']);
 
   harness.window.__agyNotifyProbeCleanup();
 });

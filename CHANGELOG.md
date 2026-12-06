@@ -5,6 +5,52 @@ All notable changes to **agy-notify** are documented in this file.
 
 ---
 
+## [1.0.3] - 2026-12-06
+
+### 中文更新说明
+
+#### 新增
+- **适配 Antigravity 2.38.0+ 新版权限审批界面**：
+  - 识别内联权限卡片 `inline-permission-card`（「允许一次」优先点击 `scope-1`，仅回退到「本对话」作用域，绝不点击工作区 / 全局 / 项目级永久授权）。
+  - 识别主聊天区权限停靠栏（`permission-title` + `interaction-continue-button` / `interaction-skip-button`），支持深层嵌套（> 8 层）与窗口最小化时的不可见兜底。
+  - 支持中文上下文审批文案（如「运行 + 拒绝」）以及超过 48 字符的长按钮文案（如 `Yes, allow this time`）。
+- **后台会话审批检测**：通过 `GetAllCascadeTrajectories` 轮询所有对话的 `waitingSteps`，即使审批发生在非当前打开的对话中也能及时提醒（自动忽略 `ask_question` 并去重）。
+- **通知显示对话标题与子代理标记**：守护进程经 CDP 调用 `GetConversation` 补全会话标题与 `isSubagent`（带缓存，失败时回退侧边栏 `aria-label`），子代理事件可被 `events.ignoreSubagents` 正确过滤。
+- **独立通知身份 `Antigravity Notify Me`**：Toast 宿主注册专属 AUMID `Antigravity.NotifyMe`、开始菜单快捷方式与 COM 激活器（`INotificationActivationCallback`），通知进入操作中心后点击 / 回复 / 审批依然可靠生效；新增 `ERR_TOAST_ACTIVATED_HOST` 激活错误日志。
+- `install.bat` 新增 `--rebuild` 参数（强制重新 `npm install` + 构建），并支持与 `--no-pause` 任意组合。
+
+#### 变更与修复
+- Hook 向守护进程投递事件改为异步确认（`x-agy-notify-async`），超时由 `500ms` 放宽到 `1500ms`，避免慢机器丢事件且不阻塞智能体。
+- 修复「回复完成」摘要误取用户输入 / 系统消息的问题：仅提取 `PLANNER_RESPONSE`，读取窗口由 16 KB 增至 64 KB。
+- `PostToolUse` 方案确认兼容小写 `requestFeedback` / `summary` / `path` 字段。
+- `install.bat` / `uninstall.bat` 移除 `chcp 65001` 与中文输出，修复部分系统下双击乱码与闪退；增强 Node.js 版本解析健壮性，统一使用延迟变量展开。
+- 新增 `.gitattributes`，强制 `*.bat` / `*.cmd` / `*.ps1` 使用 CRLF、`*.sh` 使用 LF，避免跨平台换行导致脚本无法执行。
+- 卸载时同步清理 `Antigravity.NotifyMe` AUMID、COM CLSID 注册表项与开始菜单快捷方式。
+- 单元测试由 25 项增至 38 项。
+
+### English
+
+#### Added
+- **Antigravity 2.38.0+ permission UI support**:
+  - Detects the new `inline-permission-card` (Allow Once clicks `scope-1`, only falling back to conversation scope — never workspace / global / project-wide grants).
+  - Detects the main chat permission dock (`permission-title` + `interaction-continue-button` / `interaction-skip-button`), including deeply nested (> 8 levels) layouts and an ignore-visibility fallback when the window is minimized.
+  - Recognizes Chinese contextual approval labels (e.g. `运行` + `拒绝`) and long button labels over 48 characters (e.g. `Yes, allow this time`).
+- **Background conversation approvals**: polls `GetAllCascadeTrajectories` for `waitingSteps` so approvals in conversations that are not currently open still trigger alerts (ignoring `ask_question`, deduplicated).
+- **Conversation title & subagent tagging**: the daemon enriches events via CDP `GetConversation` (cached, with a sidebar `aria-label` fallback), so toasts show the real conversation title and `events.ignoreSubagents` works reliably.
+- **Dedicated `Antigravity Notify Me` toast identity**: the toast host registers its own AUMID `Antigravity.NotifyMe`, a Start Menu shortcut and a COM activator (`INotificationActivationCallback`), so click / reply / approve still work after a toast moves into Action Center. Adds the `ERR_TOAST_ACTIVATED_HOST` log code.
+- `install.bat` gains a `--rebuild` flag (forces `npm install` + build) that can be combined with `--no-pause`.
+
+#### Changed & Fixed
+- Hook-to-daemon delivery is now acknowledged asynchronously (`x-agy-notify-async`) with the timeout relaxed from `500ms` to `1500ms`, preventing dropped events on slow machines without blocking the agent.
+- Reply-finished snippets no longer pick up user input / system messages: only `PLANNER_RESPONSE` entries are used and the tail window grew from 16 KB to 64 KB.
+- `PostToolUse` plan review accepts lowercase `requestFeedback` / `summary` / `path` fields.
+- `install.bat` / `uninstall.bat` drop `chcp 65001` and non-ASCII output to fix garbled text / instant-close on some systems, with more robust Node.js version parsing and delayed variable expansion.
+- Added `.gitattributes` enforcing CRLF for `*.bat` / `*.cmd` / `*.ps1` and LF for `*.sh`.
+- Uninstall now also removes the `Antigravity.NotifyMe` AUMID, COM CLSID registry keys and the Start Menu shortcut.
+- Unit tests increased from 25 to 38.
+
+---
+
 ## [1.0.2] - 2026-12-01
 
 ### 中文更新说明

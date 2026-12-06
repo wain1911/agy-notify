@@ -37,6 +37,27 @@ if (process.platform === 'win32') {
     ['delete', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'AgyNotifyCdpBridge', '/f'],
     { stdio: 'ignore', windowsHide: true }
   );
+  spawnSync(
+    'reg',
+    ['delete', 'HKCU\\Software\\Classes\\AppUserModelId\\Antigravity.NotifyMe', '/f'],
+    { stdio: 'ignore', windowsHide: true }
+  );
+  spawnSync(
+    'reg',
+    ['delete', 'HKCU\\Software\\Classes\\CLSID\\{6F9B1C2E-4D8A-4E73-9C51-7A2F4B8E9D10}', '/f'],
+    { stdio: 'ignore', windowsHide: true }
+  );
+  const lnkPath = path.join(
+    process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
+    'Microsoft',
+    'Windows',
+    'Start Menu',
+    'Programs',
+    'Antigravity Notify Me.lnk'
+  );
+  try {
+    fs.rmSync(lnkPath, { force: true });
+  } catch {}
 } else if (process.platform === 'darwin') {
   const uid = process.getuid ? process.getuid() : 501;
   const label = 'com.antigravity.agynotify';

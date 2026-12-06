@@ -17,7 +17,7 @@ A smart notification plugin for **Antigravity** featuring approval, plan review,
    - **Inline reply box**: Type a follow-up directly in the Windows notification and click **Send** to submit it to the agent without switching windows.  
    - **Quick approval buttons**: Approval alerts include **Allow Once** and **Reject** actions (protected by 5-minute single-use `nonce` tokens, and strictly excluding "Always Allow" to prevent accidental permanent grants).
 3. **Anti-Disturb & Privacy Controls**  
-   Defaults to **Mute Active Chat Only** so the conversation you are already watching stays quiet. Pending alerts auto-dismiss after **10 seconds** (default) and/or immediately when you return focus to Antigravity. Local and external privacy toggles let you hide command/reply details when screen-sharing or forwarding to shared channels.
+   Defaults to **Always Notify**, and can be switched to **Mute Active Chat Only** or **Background Window Only** so the conversation you are already watching stays quiet. Pending alerts auto-dismiss after **10 seconds** (default) and/or immediately when you return focus to Antigravity. Local and external privacy toggles let you hide command/reply details when screen-sharing or forwarding to shared channels.
 4. **Away-from-Desk Mobile & Team Forwarding**  
    Forward critical notifications to **Discord**, **Bark (iOS)**, **Gotify**, or any custom `POST JSON Webhook`.
 5. **Non-Invasive Security Boundaries**  
@@ -28,10 +28,11 @@ A smart notification plugin for **Antigravity** featuring approval, plan review,
 ## Key Features
 
 - **Covered Events**:
-  - `needs_you`: Live approval prompt cards (via CDP DOM observer), Artifact plan reviews (`PostToolUse` `RequestFeedback`), and agent questions (`PreToolUse` `ask_question`).
+  - `needs_you`: Live approval prompt cards (via CDP DOM observer, **including Antigravity 2.38.0+ inline permission cards and the main chat permission dock**, with English and Chinese labels), Artifact plan reviews (`PostToolUse` `RequestFeedback`), and agent questions (`PreToolUse` `ask_question`).
+  - **Background conversation approvals**: polls `waitingSteps` across all conversations so approvals in chats that are not currently open still alert you.
   - `reply_finished`: Turn completion (`Stop` hook with tail snippet extraction; automatically ignores `USER_CANCELED`).
   - `error`: Interruptions such as `ERROR`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS`, and `MAX_TOKEN_BUDGET_EXCEEDED`.
-  - Optional filtering of nested subagent steps (`events.ignoreSubagents`, enabled by default).
+  - Toast titles show the real conversation name (enriched via CDP `GetConversation`, falling back to the sidebar label) and subagent conversations are detected, so nested subagent steps can be filtered with `events.ignoreSubagents` (enabled by default).
 - **Native Antigravity Sound & Duplicate Suppression**:
   - Fetches and caches Antigravity's same-origin MP3 assets (`/antigravityActionRequired.mp3` and `/antigravityCascadeDone.mp3`) via CDP while keeping the OS toast muted (`<audio silent="true"/>`), avoiding the generic Windows chime.
   - Intercepts Antigravity's redundant `window.fetch` calls for those two alert MP3s (without affecting `/voices/` or other requests) and enforces a 2-second per-sound cooldown so chimes never double-play.
@@ -62,7 +63,7 @@ At the very top of the **Notify Me** panel is the **Interactive Desktop Toast** 
 `agy-notify` uses a three-layer hybrid architecture that works out of the box and upgrades automatically when Antigravity exposes CDP:
 
 1. **Native Plugin Layer (`plugin.json` + `hooks.json` + MCP App UI)**
-   - `hooks/dispatch.mjs` handles `PreToolUse` (`ask_question` only), `PostToolUse` (`write_file|edit_file` with `RequestFeedback: true`), and `Stop`, failing open within `< 1.2s` so agent execution is never blocked.
+   - `hooks/dispatch.mjs` handles `PreToolUse` (`ask_question` only), `PostToolUse` (`write_file|edit_file` with `RequestFeedback: true`), and `Stop`, delivering events with asynchronous acknowledgement and failing open so agent execution is never blocked.
    - `mcp/server.mjs` serves `open_notify_settings`, internal app-only state/test tools, and the single-file bundled `ui/settings.html`.
 2. **Silent Desktop CDP Bridge Daemon (`daemon/cdp-bridge.mjs` + `daemon/renderer-probe.js`)**
    - Listens on an ephemeral loopback HTTP port (`127.0.0.1`, persisted in `bridge.json` with `x-agy-notify-token` auth and loopback-only CORS).
@@ -70,6 +71,7 @@ At the very top of the **Notify Me** panel is the **Interactive Desktop Toast** 
 3. **Windows Native WinRT Toast Host (`notifiers/win32-toast-host.cs` → `win32-toast-host.exe`)**
    - Compiled during `npm run build` using Windows' built-in `.NET Framework 4.8` `csc.exe` with zero external SDK dependencies.
    - Keeps `ToastNotification` objects alive over a persistent JSON-lines stdio IPC channel, captures `Activated` / `Dismissed` / `Failed` events, and uses `AttachThreadInput` + `SetForegroundWindow` on activation to reliably bring Antigravity to the foreground.
+   - Sends toasts under its own **`Antigravity Notify Me`** identity (AUMID `Antigravity.NotifyMe`) with an auto-registered Start Menu shortcut and COM activator, so click / reply / approve still work after a toast moves into Action Center (all cleaned up on uninstall).
    - Falls back gracefully to standard OS notifications (WinRT Toast on Windows, `osascript` on macOS, `notify-send` on Linux) when CDP is unavailable.
 
 ---
@@ -77,6 +79,7 @@ At the very top of the **Notify Me** panel is the **Interactive Desktop Toast** 
 ## Platform Support & Prerequisites
 
 - **Runtime**: **Node.js >= 22.0.0**
+- **Antigravity**: supports the **2.38.0+** permission UI while remaining compatible with legacy button-based approval cards.
 - **Windows 10 / 11 (Full Support)**:
   - Building `win32-toast-host.exe` uses built-in `.NET Framework 4.8` (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` and system `WinMetadata`—no Visual Studio or extra SDK required).
   - `install.mjs` registers and starts the `AgyNotifyCdpBridge` logon Scheduled Task (falling back to `HKCU\...\Run` if needed).
@@ -107,6 +110,14 @@ curl -fsSL https://raw.githubusercontent.com/wain1911/agy-notify/main/scripts/in
 ### Option 2: Double-Click Installer (Windows Repo)
 
 Double-click **[install.bat](install.bat)** in the repository root to auto-check Node.js, build, install, run the audio self-check, and send a test toast; double-click **[uninstall.bat](uninstall.bat)** to uninstall.
+
+Optional command-line flags:
+
+```bat
+install.bat --rebuild     :: force npm install + rebuild (after pulling new sources)
+install.bat --no-pause    :: do not pause at the end (scripts / CI)
+uninstall.bat --no-pause
+```
 
 ### Option 3: Developer Commands
 
@@ -154,6 +165,7 @@ Runtime files are stored under `~/.gemini/antigravity/agy-notify/` (override via
 | `APPROVE_CLICKED` / `REPLY_SENT` | `INFO` | CDP click on an approval card button or inline reply submitted to chat input |
 | `ERR_TOAST_SHOW` / `ERR_TOAST_FAILED` | `ERROR` | WinRT toast display or activation failure with hexadecimal `HRESULT` (e.g. `0x80070490`) |
 | `ERR_TOAST_HOST_EXIT` / `ERR_TOAST_HOST_SPAWN` | `ERROR` | `win32-toast-host.exe` exited unexpectedly or failed to spawn |
+| `ERR_TOAST_ACTIVATED_HOST` | `ERROR` | The toast host failed to handle an activation (COM activator / argument parsing) |
 | `ERR_APPROVE_NONCE` / `ERR_REPLY_NONCE` | `WARN` | Single-use action `nonce` expired (> 5 minutes) or already consumed |
 | `ERR_APPROVE_BTN_NOT_FOUND` / `ERR_REPLY_INPUT_NOT_FOUND` | `ERROR` | Matching approval button or chat input element not found in the active renderer |
 | `ERR_CDP_ATTACH` / `ERR_HOOK_DISPATCH` | `WARN`/`ERROR` | CDP attachment failure or hook dispatcher exception (hooks still fail open) |
@@ -189,7 +201,9 @@ npm run build
 npm test
 ```
 
-The test suite (`node --test test/*.test.mjs`) includes **25 unit tests** covering config normalization and atomic persistence, quiet policy evaluation, external webhook dispatching, hook payload mapping and CLI fail-open behavior, MCP App server/UI bundling, WinRT XML generation, renderer probe DOM matching & sound dedupe, and interactive bridge approval/reply flows.
+The test suite (`node --test test/*.test.mjs`) includes **38 unit tests** covering config normalization and atomic persistence, quiet policy evaluation, external webhook dispatching, hook payload mapping and CLI fail-open behavior, reply snippet extraction, MCP App server/UI bundling, WinRT XML generation, renderer probe DOM matching (including Antigravity 2.38.0+ permission cards / dock and background approval polling) & sound dedupe, and interactive bridge approval/reply flows with conversation title enrichment.
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ---
 

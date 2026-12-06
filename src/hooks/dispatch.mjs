@@ -61,12 +61,20 @@ function extractFirstQuestion(args = {}) {
   return '';
 }
 
-function extractTailSnippet(transcriptPath) {
+const IGNORED_TRANSCRIPT_TYPES = new Set([
+  'USER_INPUT',
+  'SYSTEM_MESSAGE',
+  'GENERIC',
+  'TOOL_RESULT',
+  'TOOL_CALL'
+]);
+
+export function extractTailSnippet(transcriptPath) {
   if (!transcriptPath) return '';
   try {
     if (!fs.existsSync(transcriptPath)) return '';
     const stat = fs.statSync(transcriptPath);
-    const readBytes = Math.min(stat.size, 16384);
+    const readBytes = Math.min(stat.size, 65536);
     const fd = fs.openSync(transcriptPath, 'r');
     const buf = Buffer.alloc(readBytes);
     fs.readSync(fd, buf, 0, readBytes, Math.max(0, stat.size - readBytes));
@@ -75,10 +83,14 @@ function extractTailSnippet(transcriptPath) {
     for (const line of lines) {
       try {
         const obj = JSON.parse(line);
+        if (!obj || typeof obj !== 'object') continue;
+        if (obj.source === 'USER_EXPLICIT' || obj.source === 'SYSTEM_SDK') continue;
+        if (obj.type && IGNORED_TRANSCRIPT_TYPES.has(String(obj.type))) continue;
+        if (obj.type && obj.type !== 'PLANNER_RESPONSE') continue;
         const text =
-          obj?.text ||
-          obj?.response ||
           obj?.content ||
+          obj?.response ||
+          obj?.text ||
           obj?.message?.content ||
           obj?.plannerResponse?.response ||
           '';
@@ -154,8 +166,12 @@ export function mapHookPayloadToEvent(hookType, payload = {}) {
   if (hookType === 'post_tool_use') {
     if (toolName !== 'write_file' && toolName !== 'edit_file') return null;
     const meta = toolArgs.ArtifactMetadata || toolArgs.artifactMetadata;
-    if (!meta || meta.RequestFeedback !== true) return null;
-    const summary = truncateSummary(meta.Summary || toolArgs.Path || '', 120);
+    const reqFeedback = meta?.RequestFeedback ?? meta?.requestFeedback;
+    if (!meta || reqFeedback !== true) return null;
+    const summary = truncateSummary(
+      meta.Summary || meta.summary || toolArgs.Path || toolArgs.path || '',
+      120
+    );
     return {
       category: 'needs_you',
       subtype: 'plan_review',
@@ -199,13 +215,14 @@ async function sendToBridge(event, dataDir) {
   const bridge = loadBridgeState(dataDir);
   if (!bridge) return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 500);
+  const timer = setTimeout(() => controller.abort(), 1500);
   try {
     const res = await fetch(`http://127.0.0.1:${bridge.port}/event`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-agy-notify-token': bridge.token
+        'x-agy-notify-token': bridge.token,
+        'x-agy-notify-async': '1'
       },
       body: JSON.stringify(event),
       signal: controller.signal

@@ -10,7 +10,7 @@ const WIN_SHELL_AUMID =
  */
 export function createWin32ToastClient({
   exePath,
-  aumid = 'electron.app.Antigravity',
+  aumid = 'Antigravity.NotifyMe',
   fallbackAumid = WIN_SHELL_AUMID,
   onActivated = () => {},
   onEvent = () => {},
@@ -61,6 +61,14 @@ export function createWin32ToastClient({
           code: 'ERR_TOAST_ACTIVATE_CB'
         });
       }
+      return;
+    }
+    if (msg.event === 'activated_error') {
+      onLog('ERROR', `Toast host activation error: ${msg.error || 'activated_error'}`, {
+        code: 'ERR_TOAST_ACTIVATED_HOST',
+        tag: msg.tag || '',
+        error: msg.error || ''
+      });
       return;
     }
     if (msg.event === 'failed' || msg.event === 'dismissed') {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { mapHookPayloadToEvent } from '../src/hooks/dispatch.mjs';
+import { extractTailSnippet, mapHookPayloadToEvent } from '../src/hooks/dispatch.mjs';
 
 test('mapHookPayloadToEvent maps ask_question, artifact RequestFeedback, and Stop reasons', () => {
   const q = mapHookPayloadToEvent('pre_tool_use', {
@@ -31,6 +31,17 @@ test('mapHookPayloadToEvent maps ask_question, artifact RequestFeedback, and Sto
   assert.equal(plan.category, 'needs_you');
   assert.equal(plan.subtype, 'plan_review');
   assert.equal(plan.summary, 'Implementation plan ready');
+
+  const planCamel = mapHookPayloadToEvent('post_tool_use', {
+    conversationId: 'c2b',
+    toolCall: {
+      name: 'edit_file',
+      args: { artifactMetadata: { requestFeedback: true, summary: 'CamelCase plan review' } }
+    }
+  });
+  assert.equal(planCamel.category, 'needs_you');
+  assert.equal(planCamel.subtype, 'plan_review');
+  assert.equal(planCamel.summary, 'CamelCase plan review');
 
   const stopOk = mapHookPayloadToEvent('stop', {
     conversationId: 'c3',
@@ -91,5 +102,22 @@ test('hooks/dispatch.mjs CLI outputs valid JSON contract and never blocks', () =
     assert.deepEqual(JSON.parse(resStop.stdout.trim()), { decision: 'allow' });
   } finally {
     fs.rmSync(tmpData, { recursive: true, force: true });
+  }
+});
+
+test('extractTailSnippet ignores USER_INPUT / SYSTEM_MESSAGE / GENERIC lines and extracts PLANNER_RESPONSE', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-transcript-'));
+  const tPath = path.join(tmpDir, 'transcript.jsonl');
+  try {
+    const lines = [
+      JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'User prompt' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'Final answer for the user.' }),
+      JSON.stringify({ type: 'GENERIC', source: 'MODEL', content: 'Raw tool output blob' }),
+      JSON.stringify({ type: 'SYSTEM_MESSAGE', source: 'SYSTEM_SDK', content: 'Hidden system message' })
+    ];
+    fs.writeFileSync(tPath, lines.join('\n') + '\n', 'utf8');
+    assert.equal(extractTailSnippet(tPath), 'Final answer for the user.');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -529,3 +529,86 @@ test('createBridgeServer enriches title/isSubagent from CDP getConversationMeta 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('createBridgeServer handles /update-status and /check-updates with deduplicated alerts', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-upd-bridge-'));
+  const fakePluginDir = path.join(tmpDir, 'plugin');
+  fs.mkdirSync(fakePluginDir, { recursive: true });
+  fs.writeFileSync(path.join(fakePluginDir, 'plugin.json'), JSON.stringify({ name: 'agy-notify', version: '1.0.3' }));
+
+  saveConfig(
+    {
+      language: 'en',
+      local: { quietPolicy: 'always', interactiveToast: false },
+      autoUpdate: { mode: 'notify', checkOnAntigravityUpdate: true }
+    },
+    tmpDir
+  );
+
+  const sentAlerts = [];
+  const { server, token } = createBridgeServer({
+    dataDir: tmpDir,
+    pluginDir: fakePluginDir,
+    antigravityInstallDirs: [path.join(tmpDir, 'nonexistent-ag')],
+    token: 'tok-upd',
+    getCdpSessions: () => [],
+    osNotifiers: {
+      send: async (opts) => {
+        sentAlerts.push(opts);
+        return { ok: true };
+      },
+      dismiss: async () => ({ ok: true }),
+      getForeground: () => ({ isFocused: false, processName: '' }),
+      focusWindow: async () => ({ ok: true })
+    },
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        tag_name: 'v1.0.4',
+        body: 'Release 1.0.4',
+        assets: [
+          {
+            name: 'agy-notify.tar.gz',
+            browser_download_url: 'https://github.com/wain1911/agy-notify/releases/download/v1.0.4/agy-notify.tar.gz'
+          }
+        ]
+      })
+    })
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const initial = await fetch(`${base}/update-status`, {
+      headers: { 'x-agy-notify-token': token }
+    }).then((r) => r.json());
+    assert.equal(initial.ok, true);
+    assert.equal(initial.currentVersion, '1.0.3');
+
+    const check1 = await fetch(`${base}/check-updates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-notify-token': token },
+      body: JSON.stringify({ deep: false })
+    }).then((r) => r.json());
+    assert.equal(check1.ok, true);
+    assert.equal(check1.release.latestVersion, '1.0.4');
+    assert.equal(check1.release.updateAvailable, true);
+    assert.equal(sentAlerts.length, 1);
+    assert.ok(sentAlerts[0].title.includes('1.0.4'));
+
+    // Second check for the same version must NOT spam another toast
+    const check2 = await fetch(`${base}/check-updates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-notify-token': token },
+      body: JSON.stringify({ deep: false })
+    }).then((r) => r.json());
+    assert.equal(check2.release.latestVersion, '1.0.4');
+    assert.equal(sentAlerts.length, 1);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

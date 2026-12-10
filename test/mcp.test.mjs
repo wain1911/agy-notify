@@ -70,6 +70,10 @@ test('bundled MCP server exposes open_notify_settings, app-only tools, and setti
     const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
     const manifest = JSON.parse(fs.readFileSync(path.resolve('dist/plugin/plugin.json'), 'utf8'));
     assert.equal(manifest.version, pkg.version);
+    assert.ok(manifest.repository, 'dist/plugin/plugin.json must include repository');
+    assert.ok(manifest.homepage, 'dist/plugin/plugin.json must include homepage');
+    assert.ok(fs.existsSync(path.resolve('dist/plugin/README.md')), 'dist/plugin/README.md must exist');
+    assert.ok(fs.existsSync(path.resolve('dist/plugin/README.en.md')), 'dist/plugin/README.en.md must exist');
 
     const init = await client.request('initialize', {
       protocolVersion: '2024-11-05',
@@ -91,13 +95,18 @@ test('bundled MCP server exposes open_notify_settings, app-only tools, and setti
 
     const checkAudioTool = toolsRes.tools.find((t) => t.name === 'agy_notify_check_audio');
     const fixAudioTool = toolsRes.tools.find((t) => t.name === 'agy_notify_fix_audio');
+    const checkUpdatesTool = toolsRes.tools.find((t) => t.name === 'agy_notify_check_updates');
+    const applyUpdateTool = toolsRes.tools.find((t) => t.name === 'agy_notify_apply_update');
     assert.deepEqual(checkAudioTool?._meta?.ui?.visibility, ['app']);
     assert.deepEqual(fixAudioTool?._meta?.ui?.visibility, ['app']);
+    assert.deepEqual(checkUpdatesTool?._meta?.ui?.visibility, ['app']);
+    assert.deepEqual(applyUpdateTool?._meta?.ui?.visibility, ['app']);
 
     const resRead = await client.request('resources/read', { uri: 'ui://agy-notify/settings.html' });
     assert.equal(resRead.contents[0].mimeType, 'text/html;profile=mcp-app');
     assert.ok(resRead.contents[0].text.includes('Notify Me'));
     assert.ok(resRead.contents[0].text.includes('audio-check-card'));
+    assert.ok(resRead.contents[0].text.includes('update-check-card'));
     assert.ok(resRead.contents[0].text.includes('<details id="sec-advanced"'));
     assert.ok(resRead.contents[0].text.includes('<details id="sec-external"'));
     assert.ok(resRead.contents[0].text.includes('<details id="sec-history"'));
@@ -115,6 +124,7 @@ test('bundled MCP server exposes open_notify_settings, app-only tools, and setti
       arguments: {}
     });
     assert.ok('audioStatus' in stateRes.structuredContent);
+    assert.ok('updateStatus' in stateRes.structuredContent);
 
     const audioRes = await client.request('tools/call', {
       name: 'agy_notify_check_audio',

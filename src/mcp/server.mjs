@@ -21,7 +21,7 @@ import { dismissOsNotifications, sendOsNotification } from '../notifiers/index.m
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
-const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.3';
+const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.4';
 
 const APP_URI = 'ui://agy-notify/settings.html';
 const APP_MIME = 'text/html;profile=mcp-app';
@@ -72,10 +72,23 @@ async function getLiveBridgeStatus() {
 async function buildStateSnapshot() {
   const config = loadConfig(DATA_DIR);
   const bridgeStatus = await getLiveBridgeStatus();
-  const audioStatus = bridgeStatus?.ok ? await callBridge('/audio-check', 'GET', {}, 4500) : null;
+  const [audioStatus, updateStatus] = bridgeStatus?.ok
+    ? await Promise.all([
+        callBridge('/audio-check', 'GET', {}, 4500),
+        callBridge('/update-status', 'GET', {}, 2500)
+      ])
+    : [null, null];
   const history = readHistory(30, DATA_DIR);
   const logs = readLogs(50, DATA_DIR);
-  return { config, bridgeStatus, audioStatus, history, logs, logPath: resolveEventLogPath(DATA_DIR) };
+  return {
+    config,
+    bridgeStatus,
+    audioStatus,
+    updateStatus,
+    history,
+    logs,
+    logPath: resolveEventLogPath(DATA_DIR)
+  };
 }
 
 export function createNotifyMcpServer() {
@@ -327,6 +340,48 @@ export function createNotifyMcpServer() {
         4500
       );
       const payload = res || { ok: false, error: 'bridge_timeout_or_offline' };
+      return {
+        content: [{ type: 'text', text: payload.ok ? 'ok' : 'error' }],
+        structuredContent: payload
+      };
+    }
+  );
+
+  server.registerTool(
+    'agy_notify_check_updates',
+    {
+      title: 'Check Updates & Compatibility',
+      description: 'App-only tool to check Antigravity compatibility and latest agy-notify release.',
+      inputSchema: {
+        deep: z.boolean().optional()
+      },
+      _meta: APP_ONLY_META
+    },
+    async (args = {}) => {
+      const res = await callBridge(
+        '/check-updates',
+        'POST',
+        { deep: args.deep ?? true },
+        15000
+      );
+      const payload = res || { ok: false, bridgeOffline: true, error: 'bridge_timeout_or_offline' };
+      return {
+        content: [{ type: 'text', text: payload.ok ? 'ok' : 'error' }],
+        structuredContent: payload
+      };
+    }
+  );
+
+  server.registerTool(
+    'agy_notify_apply_update',
+    {
+      title: 'Apply Plugin Update',
+      description: 'App-only tool to download, verify, and apply the latest agy-notify release.',
+      _meta: APP_ONLY_META
+    },
+    async () => {
+      const res = await callBridge('/apply-update', 'POST', {}, 30000);
+      const payload = res || { ok: false, bridgeOffline: true, error: 'bridge_timeout_or_offline' };
       return {
         content: [{ type: 'text', text: payload.ok ? 'ok' : 'error' }],
         structuredContent: payload

@@ -1025,3 +1025,156 @@ test('renderer-probe detects deeply nested permission dock (>8 levels) and falls
 
   harness.window.__agyNotifyProbeCleanup();
 });
+
+test('renderer-probe ignores subagent-approve / subagent-deny buttons in generic DOM scan and click', () => {
+  const clicked = [];
+  const subNode = {
+    getAttribute: (attr) => (attr === 'data-testid' ? 'subagent-node' : null)
+  };
+  const subRow = { parentElement: null, querySelectorAll: () => [] };
+  const btnApprove = {
+    textContent: 'Approve',
+    offsetParent: {},
+    parentElement: subRow,
+    getAttribute: (attr) => (attr === 'data-testid' ? 'subagent-approve' : null),
+    getBoundingClientRect: () => ({ width: 70, height: 24 }),
+    click: () => clicked.push('subagent-approve')
+  };
+  const btnDeny = {
+    textContent: 'Deny',
+    offsetParent: {},
+    parentElement: subRow,
+    getAttribute: (attr) => (attr === 'data-testid' ? 'subagent-deny' : null),
+    getBoundingClientRect: () => ({ width: 60, height: 24 }),
+    click: () => clicked.push('subagent-deny')
+  };
+  const nestedInSubNode = {
+    textContent: 'Approve',
+    offsetParent: {},
+    parentElement: subRow,
+    closest: (sel) => (sel === '[data-testid="subagent-node"]' ? subNode : null),
+    getBoundingClientRect: () => ({ width: 70, height: 24 }),
+    click: () => clicked.push('nested-subagent')
+  };
+  subRow.querySelectorAll = () => [btnApprove, btnDeny, nestedInSubNode];
+
+  const harness = createProbeHarness({ buttons: [btnApprove, btnDeny, nestedInSubNode] });
+  harness.triggerScan();
+  assert.equal(harness.bridgeCalls.length, 0);
+
+  const allowRes = harness.window.__agyNotifyProbe.clickApprovalAction({ decision: 'allow_once' });
+  assert.equal(allowRes.ok, false);
+  assert.equal(allowRes.reason, 'approval_button_not_found');
+  assert.deepEqual(clicked, []);
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe pollWaitingTrajectories distinguishes workflowCall.callIndex on same stepIndex and extracts summary', async () => {
+  const wfConvId = 'dddddddd-eeee-ffff-1111-222222222222';
+  let mockTrajectories = {
+    [wfConvId]: {
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      summary: 'Workflow Chat',
+      waitingSteps: []
+    }
+  };
+
+  const harness = createProbeHarness({
+    fetchImpl: async (url) => {
+      if (url === '/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories') {
+        return { ok: true, json: async () => ({ trajectorySummaries: mockTrajectories }) };
+      }
+      return { ok: true, blob: async () => ({ size: 100 }) };
+    }
+  });
+  harness.window.__APP_CONFIG__ = { productName: 'antigravity', csrfToken: 'csrf-wf' };
+
+  await harness.window.__agyNotifyProbe.pollWaitingTrajectories();
+
+  mockTrajectories[wfConvId].waitingSteps = [
+    {
+      stepIndex: 5,
+      step: {
+        requestedInteraction: {
+          interaction: {
+            case: 'permission',
+            value: {
+              resource: { target: 'https://example.com/a' },
+              workflowCall: {
+                callIndex: 0,
+                toolName: 'fetch_url',
+                workflowDescription: 'Fetch docs'
+              }
+            }
+          }
+        }
+      }
+    }
+  ];
+
+  const p1 = await harness.window.__agyNotifyProbe.pollWaitingTrajectories();
+  assert.equal(p1.emitted, 1);
+  assert.equal(harness.bridgeCalls[0].body.summary, 'fetch_url: https://example.com/a');
+
+  // Same stepIndex (5), next workflowCall.callIndex (1) with workflowDescription fallback
+  mockTrajectories[wfConvId].waitingSteps = [
+    {
+      stepIndex: 5,
+      step: {
+        requestedInteraction: {
+          interaction: {
+            case: 'permission',
+            value: {
+              workflowCall: {
+                callIndex: 1,
+                workflowDescription: 'Deploy staging service'
+              }
+            }
+          }
+        }
+      }
+    }
+  ];
+
+  const p2 = await harness.window.__agyNotifyProbe.pollWaitingTrajectories();
+  assert.equal(p2.emitted, 1);
+  assert.equal(harness.bridgeCalls.length, 2);
+  assert.equal(harness.bridgeCalls[1].body.summary, 'Deploy staging service');
+
+  harness.window.__agyNotifyProbeCleanup();
+});
+
+test('renderer-probe getConversationMeta falls back to localStorage csrfToken and sends dual CSRF headers', async () => {
+  const convId = 'eeeeeeee-ffff-1111-2222-333333333333';
+  const capturedHeaders = [];
+
+  const harness = createProbeHarness({
+    fetchImpl: async (url, init) => {
+      if (url === '/product.v1.ConversationService/GetConversation') {
+        capturedHeaders.push(init.headers);
+        return {
+          ok: true,
+          json: async () => ({
+            id: convId,
+            metadata: { parentConversationId: '' },
+            annotations: { title: 'Token Fallback Chat' }
+          })
+        };
+      }
+      return { ok: false };
+    }
+  });
+  harness.window.__APP_CONFIG__ = { productName: 'antigravity', csrfToken: '' };
+  harness.window.localStorage = {
+    getItem: (key) => (key === 'agy_session_csrf_token' ? 'ls-csrf-999' : null)
+  };
+
+  const meta = await harness.window.__agyNotifyProbe.getConversationMeta(convId);
+  assert.deepEqual({ ...meta }, { title: 'Token Fallback Chat', isSubagent: false });
+  assert.equal(capturedHeaders.length, 1);
+  assert.equal(capturedHeaders[0]['x-antigravity-csrf-token'], 'ls-csrf-999');
+  assert.equal(capturedHeaders[0]['x-codeium-csrf-token'], 'ls-csrf-999');
+
+  harness.window.__agyNotifyProbeCleanup();
+});

@@ -152,15 +152,27 @@ export function mapHookPayloadToEvent(hookType, payload = {}) {
   const toolArgs = payload.toolCall?.args || {};
 
   if (hookType === 'pre_tool_use') {
-    if (toolName !== 'ask_question') return null;
-    return {
-      category: 'needs_you',
-      subtype: 'question',
-      conversationId,
-      summary: truncateSummary(extractFirstQuestion(toolArgs), 120),
-      source: 'hook:PreToolUse',
-      timestamp: Date.now()
-    };
+    if (toolName === 'ask_question') {
+      return {
+        category: 'needs_you',
+        subtype: 'question',
+        conversationId,
+        summary: truncateSummary(extractFirstQuestion(toolArgs), 120),
+        source: 'hook:PreToolUse',
+        timestamp: Date.now()
+      };
+    }
+    if (toolName === 'ask_custom_permission') {
+      return {
+        category: 'needs_you',
+        subtype: 'approval',
+        conversationId,
+        summary: truncateSummary(toolArgs.Grant || toolArgs.grant || '', 120),
+        source: 'hook:PreToolUse',
+        timestamp: Date.now()
+      };
+    }
+    return null;
   }
 
   if (hookType === 'post_tool_use') {

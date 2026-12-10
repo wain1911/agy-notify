@@ -11,7 +11,7 @@ import http from 'node:http';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   resolveBridgeFilePath,
   resolveChannelEndpoints,
@@ -19,7 +19,7 @@ import {
   resolvePidFilePath,
   resolveSoundsDir
 } from '../shared/paths.mjs';
-import { loadConfig, saveBridgeState } from '../shared/config.mjs';
+import { loadConfig, loadUpdateState, saveBridgeState, saveUpdateState } from '../shared/config.mjs';
 import { appendHistory } from '../shared/history.mjs';
 import { writeLog } from '../shared/logger.mjs';
 import { resolveLang, t } from '../shared/i18n.mjs';
@@ -28,6 +28,12 @@ import {
   evaluateNotification,
   shouldDeferLocalPopupToBuiltin
 } from '../core/engine.mjs';
+import { detectAntigravityInstallation, runCompatibilityCheck } from '../core/compat.mjs';
+import {
+  applyPluginUpdate,
+  checkLatestRelease,
+  readInstalledPluginVersion
+} from '../core/updater.mjs';
 import { dispatchExternalNotifications, testExternalChannels } from '../core/external.mjs';
 import {
   dismissOsNotifications,
@@ -298,10 +304,13 @@ function saveCachedSound(dataDir, { soundFile = '', base64 = '' } = {}) {
  */
 export function createBridgeServer({
   dataDir = DATA_DIR,
+  pluginDir = path.resolve(__dirname, '..'),
+  antigravityInstallDirs = null,
   token = crypto.randomBytes(24).toString('hex'),
   getCdpSessions = () => [],
   toastHost = null,
   onLog = null,
+  onRestartDaemon = null,
   osNotifiers = {
     send: sendOsNotification,
     dismiss: dismissOsNotifications,
@@ -315,6 +324,8 @@ export function createBridgeServer({
   const convMetaCache = new Map(); // conversationId -> { title, isSubagent, expiresAt }
   const pendingActions = new Map(); // nonce -> { conversationId, subtype, summary, expiresAt }
   let cachedConfig = loadConfig(dataDir);
+  let updateCheckInFlight = false;
+  let updateApplyInFlight = false;
 
   function createActionNonce(meta = {}) {
     const now = Date.now();
@@ -1000,6 +1011,287 @@ export function createBridgeServer({
     return { ok: true, platform: process.platform, supported: false, applied: [], status: { ok: true, platform: process.platform, supported: false, healthy: true, issues: [] } };
   }
 
+  function getUpdateStatus() {
+    const cfg = reloadConfig();
+    const state = loadUpdateState(dataDir);
+    return {
+      ok: true,
+      currentVersion: readInstalledPluginVersion(pluginDir),
+      autoUpdate: cfg.autoUpdate,
+      checking: updateCheckInFlight,
+      applying: updateApplyInFlight,
+      antigravityVersion: state.lastSeenAntigravityVersion || '',
+      lastCheckAt: state.lastCheckAt || 0,
+      lastTrigger: state.lastTrigger || '',
+      release: state.lastRelease || null,
+      compat: state.lastCompatReport || null,
+      lastApplyResult: state.lastApplyResult || null
+    };
+  }
+
+  async function sendSystemAlert({ title, body, tag, category = 'reply_finished' }) {
+    const cfg = reloadConfig();
+    if (!cfg.enabled || !cfg.local?.enabled) return null;
+    const lang = resolveLang(cfg.language);
+    return dispatchLocalToTargets({
+      title,
+      body,
+      silent: !cfg.sound.enabled,
+      interactiveToast: false,
+      skipPopup: false,
+      isFocused: true,
+      shownWhileFocused: true,
+      lang,
+      category,
+      subtype: 'system',
+      summary: body,
+      tag,
+      conversationId: '',
+      autoDismissMode: 'timed',
+      autoDismissSeconds: cfg.local.autoDismissSeconds,
+      titlePrefix: ''
+    }).catch(() => null);
+  }
+
+  async function stopToastHelpersForUpdate() {
+    try {
+      toastHost?.close?.();
+    } catch {}
+    if (process.platform === 'win32' && pluginDir) {
+      try {
+        const safeDir = pluginDir.replace(/'/g, "''");
+        spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-Command',
+            `Get-CimInstance Win32_Process -Filter "Name = 'win32-toast-host.exe'" | Where-Object { $_.ExecutablePath -like '${safeDir}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+          ],
+          { encoding: 'utf8', windowsHide: true, timeout: 4000 }
+        );
+      } catch {}
+    }
+  }
+
+  async function refreshMcpViaCdp() {
+    for (const s of getCdpSessions()) {
+      try {
+        const res = await s.client.evaluate(
+          "window.__agyNotifyProbe?.refreshMcpServer?.('agy-notify_notify')"
+        );
+        if (res?.ok) return true;
+      } catch {
+        // Try next CDP session
+      }
+    }
+    return false;
+  }
+
+  async function applyLatestUpdate({ release = null, isAuto = false } = {}) {
+    if (updateApplyInFlight) {
+      return { ok: false, error: 'update_already_in_progress' };
+    }
+    updateApplyInFlight = true;
+    try {
+      const cfg = reloadConfig();
+      const currentVersion = readInstalledPluginVersion(pluginDir);
+      let targetRelease = release;
+      if (!targetRelease || !targetRelease.downloadUrl) {
+        targetRelease = await checkLatestRelease({
+          currentVersion,
+          customBaseUrl: cfg.autoUpdate?.customBaseUrl || '',
+          fetchImpl
+        });
+      }
+      if (!targetRelease?.ok) {
+        return { ok: false, error: targetRelease?.error || 'release_check_failed', currentVersion };
+      }
+      if (!targetRelease.updateAvailable || !targetRelease.downloadUrl) {
+        return { ok: false, error: 'already_up_to_date', currentVersion };
+      }
+
+      const applyRes = await applyPluginUpdate({
+        pluginDir,
+        downloadUrl: targetRelease.downloadUrl,
+        sha256Expected: targetRelease.sha256Expected,
+        sha256Url: targetRelease.sha256Url,
+        currentVersion,
+        fetchImpl,
+        stopHelpers: stopToastHelpersForUpdate
+      });
+
+      const mcpRefreshed = await refreshMcpViaCdp();
+      const state = loadUpdateState(dataDir);
+      const nextState = {
+        ...state,
+        lastRelease: { ...targetRelease, updateAvailable: false },
+        lastApplyResult: { ...applyRes, mcpRefreshed }
+      };
+      saveUpdateState(nextState, dataDir);
+
+      emitLog({
+        level: 'INFO',
+        code: 'PLUGIN_UPDATED',
+        component: 'updater',
+        message: `Updated agy-notify ${applyRes.fromVersion} -> ${applyRes.toVersion}`,
+        details: {
+          fromVersion: applyRes.fromVersion,
+          toVersion: applyRes.toVersion,
+          checksumVerified: applyRes.checksumVerified,
+          mcpRefreshed,
+          isAuto
+        }
+      });
+
+      if (isAuto) {
+        const lang = resolveLang(cfg.language);
+        await sendSystemAlert({
+          title: t(lang, 'titleUpdateApplied', { version: applyRes.toVersion }),
+          body: t(lang, 'bodyUpdateApplied'),
+          tag: 'an_update_done'
+        });
+      }
+
+      if (typeof onRestartDaemon === 'function') {
+        const timer = setTimeout(() => {
+          try {
+            onRestartDaemon();
+          } catch {}
+        }, 350);
+        timer.unref?.();
+      }
+
+      return {
+        ...applyRes,
+        mcpRefreshed,
+        restarting: typeof onRestartDaemon === 'function'
+      };
+    } catch (err) {
+      emitLog({
+        level: 'ERROR',
+        code: err?.code || 'ERR_UPDATE_APPLY',
+        component: 'updater',
+        message: err?.message || String(err)
+      });
+      return {
+        ok: false,
+        code: err?.code || 'ERR_UPDATE_APPLY',
+        error: err?.message || String(err)
+      };
+    } finally {
+      updateApplyInFlight = false;
+    }
+  }
+
+  async function runUpdateAndCompatCheck({
+    deep = false,
+    force = false,
+    allowAutoApply = false,
+    trigger = 'manual'
+  } = {}) {
+    if (updateCheckInFlight) {
+      return getUpdateStatus();
+    }
+    updateCheckInFlight = true;
+    try {
+      const cfg = reloadConfig();
+      const prevState = loadUpdateState(dataDir);
+      const currentVersion = readInstalledPluginVersion(pluginDir);
+      const install = detectAntigravityInstallation({ installDirs: antigravityInstallDirs });
+      const agVersion = install.version || prevState.lastSeenAntigravityVersion || '';
+      const agChanged = Boolean(
+        install.version &&
+          prevState.lastSeenAntigravityVersion &&
+          install.version !== prevState.lastSeenAntigravityVersion
+      );
+      const effectiveDeep = Boolean(deep || agChanged);
+
+      const compat = await runCompatibilityCheck({
+        installDirs: antigravityInstallDirs,
+        cdpSessions: getCdpSessions(),
+        deep: effectiveDeep
+      });
+
+      let release = prevState.lastRelease || null;
+      if (force || cfg.autoUpdate?.mode !== 'off') {
+        release = await checkLatestRelease({
+          currentVersion,
+          customBaseUrl: cfg.autoUpdate?.customBaseUrl || '',
+          fetchImpl
+        });
+      }
+
+      let nextState = saveUpdateState(
+        {
+          ...prevState,
+          lastSeenAntigravityVersion: compat.antigravityVersion || agVersion,
+          lastCheckAt: Date.now(),
+          lastTrigger: trigger,
+          lastCompatReport: compat,
+          lastRelease: release
+        },
+        dataDir
+      );
+
+      emitLog({
+        level: compat.healthy ? 'INFO' : 'WARN',
+        code: compat.healthy ? 'COMPAT_CHECK' : 'ERR_COMPAT_CHECK',
+        component: 'compat',
+        message: compat.healthy
+          ? `Compatibility check passed (${compat.mode}, Antigravity ${compat.antigravityVersion || 'unknown'})`
+          : `Compatibility check detected blocking issues (${compat.antigravityVersion || 'unknown'})`,
+        details: {
+          mode: compat.mode,
+          antigravityVersion: compat.antigravityVersion,
+          issues: compat.issues.map((i) => i.code),
+          trigger
+        }
+      });
+
+      const lang = resolveLang(cfg.language);
+      if (!compat.healthy) {
+        const blockingCodes = compat.issues
+          .filter((i) => i.severity === 'blocking')
+          .map((i) => i.code);
+        const compatKey = `${compat.antigravityVersion || 'unknown'}:${blockingCodes.join(',')}`;
+        if (compatKey !== prevState.lastNotifiedCompatKey) {
+          await sendSystemAlert({
+            title: t(lang, 'titleCompatWarning', {
+              agVersion: compat.antigravityVersion || 'Desktop'
+            }),
+            body: t(lang, 'bodyCompatWarning', {
+              count: blockingCodes.length,
+              summary: blockingCodes.slice(0, 2).join(', ')
+            }),
+            tag: 'an_compat_warn',
+            category: 'error'
+          });
+          nextState = saveUpdateState({ ...nextState, lastNotifiedCompatKey: compatKey }, dataDir);
+        }
+      }
+
+      if (release?.ok && release.updateAvailable) {
+        if (allowAutoApply && cfg.autoUpdate?.mode === 'auto' && release.downloadUrl) {
+          await applyLatestUpdate({ release, isAuto: true });
+        } else if (release.latestVersion !== prevState.lastNotifiedRelease) {
+          await sendSystemAlert({
+            title: t(lang, 'titleUpdateAvailable', { version: release.latestVersion }),
+            body: t(lang, 'bodyUpdateAvailable', { current: currentVersion || '1.0.0' }),
+            tag: 'an_update_avail'
+          });
+          saveUpdateState(
+            { ...nextState, lastNotifiedRelease: release.latestVersion },
+            dataDir
+          );
+        }
+      }
+
+      return getUpdateStatus();
+    } finally {
+      updateCheckInFlight = false;
+    }
+  }
+
   function isAllowedOrigin(origin) {
     return (
       typeof origin === 'string' &&
@@ -1136,6 +1428,24 @@ export function createBridgeServer({
         await broadcastRendererConfig(cfg);
         return sendJson(200, { ok: true });
       }
+      if (req.method === 'GET' && req.url === '/update-status') {
+        return sendJson(200, getUpdateStatus());
+      }
+      if (req.method === 'POST' && req.url === '/check-updates') {
+        const deep = body?.deep ?? true;
+        return sendJson(
+          200,
+          await runUpdateAndCompatCheck({
+            deep: Boolean(deep),
+            force: true,
+            allowAutoApply: false,
+            trigger: 'manual'
+          })
+        );
+      }
+      if (req.method === 'POST' && req.url === '/apply-update') {
+        return sendJson(200, await applyLatestUpdate({ isAuto: false }));
+      }
       return sendJson(404, { ok: false, error: 'Not found' });
     } catch (err) {
       emitLog({
@@ -1161,6 +1471,9 @@ export function createBridgeServer({
     handleAudioCheck,
     handleAudioFix,
     handleCacheSound: (payload) => saveCachedSound(dataDir, payload),
+    getUpdateStatus,
+    runUpdateAndCompatCheck,
+    applyLatestUpdate,
     reloadConfig
   };
 }
@@ -1218,14 +1531,42 @@ async function runDaemon() {
   };
   process.on('exit', cleanupToastHost);
 
+  let serverRef = null;
+  const restartDaemonSelf = () => {
+    cleanupToastHost();
+    try {
+      serverRef?.close?.();
+    } catch {}
+    try {
+      const child = spawn(process.execPath, [__filename], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.unref();
+    } catch {}
+    process.exit(0);
+  };
+
   bridgeRef = createBridgeServer({
     dataDir: DATA_DIR,
+    pluginDir: path.resolve(__dirname, '..'),
     token,
     toastHost,
     onLog: (entry) => writeLog(entry, DATA_DIR),
+    onRestartDaemon: restartDaemonSelf,
     getCdpSessions: () => Array.from(attached.values()).filter((s) => !s.client.closed)
   });
-  const { server, handleEvent, handleDismiss, handleFocus, handleAudioFix, handleCacheSound } = bridgeRef;
+  const {
+    server,
+    handleEvent,
+    handleDismiss,
+    handleFocus,
+    handleAudioFix,
+    handleCacheSound,
+    runUpdateAndCompatCheck
+  } = bridgeRef;
+  serverRef = server;
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -1294,7 +1635,7 @@ async function runDaemon() {
         if (attached.has(wsUrl)) {
           const existing = attached.get(wsUrl);
           const alive = await existing.client
-            .evaluate("window.__agyNotifyProbe?.version === '1.9.0'")
+            .evaluate("window.__agyNotifyProbe?.version === '1.11.0'")
             .catch(() => false);
           if (alive) continue;
           existing.client.close();
@@ -1360,6 +1701,50 @@ async function runDaemon() {
   setInterval(() => {
     void syncCdpTargets();
   }, SYNC_INTERVAL_MS);
+
+  async function maybeRunScheduledUpdateCheck(sourceTag) {
+    try {
+      const cfg = loadConfig(DATA_DIR);
+      const state = loadUpdateState(DATA_DIR);
+      const install = detectAntigravityInstallation();
+      const agChanged = Boolean(
+        install.version &&
+          state.lastSeenAntigravityVersion &&
+          install.version !== state.lastSeenAntigravityVersion
+      );
+      const intervalMs = Math.max(1, Number(cfg.autoUpdate?.checkIntervalHours || 24)) * 3600_000;
+      const dueByTime =
+        cfg.autoUpdate?.mode !== 'off' && Date.now() - Number(state.lastCheckAt || 0) >= intervalMs;
+
+      if (agChanged && cfg.autoUpdate?.checkOnAntigravityUpdate !== false) {
+        await runUpdateAndCompatCheck({
+          deep: true,
+          force: true,
+          allowAutoApply: true,
+          trigger: 'ag_version_change'
+        });
+      } else if (dueByTime) {
+        await runUpdateAndCompatCheck({
+          deep: false,
+          force: false,
+          allowAutoApply: true,
+          trigger: sourceTag
+        });
+      }
+    } catch {
+      // Never crash daemon on background update check
+    }
+  }
+
+  const startupCheckTimer = setTimeout(() => {
+    void maybeRunScheduledUpdateCheck('startup');
+  }, 15000);
+  startupCheckTimer.unref?.();
+
+  const periodicCheckTimer = setInterval(() => {
+    void maybeRunScheduledUpdateCheck('interval');
+  }, 30 * 60 * 1000);
+  periodicCheckTimer.unref?.();
 }
 
 const isDirectRun =

@@ -69,9 +69,22 @@ async function build() {
     }
   }
 
-  // 2. Copy logo asset
+  // 2. Copy logo, documentation, and marketplace metadata
   fs.mkdirSync(path.join(OUT_DIR, 'assets'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'assets', 'logo.svg'), path.join(OUT_DIR, 'assets', 'logo.svg'));
+  const docCopies = [
+    ['README.md', 'README.md'],
+    ['README-en.md', 'README.en.md'],
+    ['CHANGELOG.md', 'CHANGELOG.md'],
+    ['LICENSE', 'LICENSE'],
+    ['agy-market.json', 'agy-market.json']
+  ];
+  for (const [srcRel, dstRel] of docCopies) {
+    const srcFile = path.join(ROOT, srcRel);
+    if (fs.existsSync(srcFile)) {
+      fs.copyFileSync(srcFile, path.join(OUT_DIR, dstRel));
+    }
+  }
 
   // 3. Bundle UI (JS + CSS -> single self-contained settings.html for MCP App CSP)
   const uiBundle = await esbuild.build({
@@ -115,6 +128,9 @@ async function build() {
   });
 
   // 5. Generate plugin.json (strictly allowed top-level fields)
+  const rawRepoUrl = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url || '';
+  const cleanRepoUrl = rawRepoUrl.replace(/^git\+/, '').replace(/\.git$/i, '');
+  const cleanHomepage = String(pkg.homepage || '').replace(/#readme$/i, '');
   const pluginManifest = {
     name: 'agy-notify',
     displayName: 'Notify Me · 消息提醒',
@@ -125,6 +141,8 @@ async function build() {
     author: {
       name: 'wain1911 / agy-notify contributors'
     },
+    ...(cleanHomepage ? { homepage: cleanHomepage } : {}),
+    ...(cleanRepoUrl ? { repository: cleanRepoUrl } : {}),
     suggestedPrompts: [
       'Open Notify Me settings to configure alerts and webhooks',
       'Enable Discord or Bark forwarding for Antigravity approval alerts',
@@ -157,7 +175,7 @@ async function build() {
     'agy-notify': {
       PreToolUse: [
         {
-          matcher: 'ask_question',
+          matcher: 'ask_question|ask_custom_permission',
           hooks: [
             {
               type: 'command',

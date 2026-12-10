@@ -32,6 +32,10 @@ function main() {
     'plugin.json',
     'hooks.json',
     'mcp_config.json',
+    'README.md',
+    'README.en.md',
+    'LICENSE',
+    'agy-market.json',
     path.join('assets', 'logo.svg'),
     path.join('mcp', 'server.mjs'),
     path.join('ui', 'settings.html'),
@@ -79,6 +83,8 @@ function main() {
 
   const buf = fs.readFileSync(OUT_TAR);
   const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+  const sha256Path = `${OUT_TAR}.sha256`;
+  fs.writeFileSync(sha256Path, `${sha256}  agy-notify.tar.gz\n`, 'utf8');
 
   console.log(
     JSON.stringify(
@@ -86,6 +92,7 @@ function main() {
         ok: true,
         version: manifest.version,
         archivePath: OUT_TAR,
+        sha256Path,
         bytes: buf.length,
         sha256,
         fileCount: entries.length

@@ -1,10 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveBridgeFilePath, resolveConfigPath, resolveDataDir } from './paths.mjs';
+import {
+  resolveBridgeFilePath,
+  resolveConfigPath,
+  resolveDataDir,
+  resolveUpdateStatePath
+} from './paths.mjs';
 
 export const QUIET_POLICIES = ['background_only', 'mute_active_conversation', 'always'];
 export const AUTO_DISMISS_MODES = ['on_focus', 'timed', 'both'];
 export const LANGUAGES = ['auto', 'zh-CN', 'en'];
+export const UPDATE_MODES = ['notify', 'auto', 'off'];
 
 export const DEFAULT_CONFIG = {
   version: 2,
@@ -33,6 +39,12 @@ export const DEFAULT_CONFIG = {
   privacy: {
     hideLocalDetails: false,
     hideExternalDetails: false
+  },
+  autoUpdate: {
+    mode: 'notify',
+    checkOnAntigravityUpdate: true,
+    checkIntervalHours: 24,
+    customBaseUrl: ''
   },
   external: {
     enabled: false,
@@ -86,6 +98,12 @@ function asStr(val, fallback = '') {
   return typeof val === 'string' ? val.trim() : fallback;
 }
 
+function asHttpUrl(val, fallback = '') {
+  const s = asStr(val, '').replace(/\/+$/, '');
+  if (!s) return fallback;
+  return /^https?:\/\//i.test(s) ? s : fallback;
+}
+
 /**
  * Normalize partial/raw configuration into a validated complete config object.
  */
@@ -96,6 +114,7 @@ export function normalizeConfig(raw) {
   const snd = isPlainObject(src.sound) ? src.sound : {};
   const loc = isPlainObject(src.local) ? src.local : {};
   const priv = isPlainObject(src.privacy) ? src.privacy : {};
+  const au = isPlainObject(src.autoUpdate) ? src.autoUpdate : {};
   const ext = isPlainObject(src.external) ? src.external : {};
   const extEv = isPlainObject(ext.events) ? ext.events : {};
   const discord = isPlainObject(ext.discord) ? ext.discord : {};
@@ -150,6 +169,20 @@ export function normalizeConfig(raw) {
         priv.hideExternalDetails,
         DEFAULT_CONFIG.privacy.hideExternalDetails
       )
+    },
+    autoUpdate: {
+      mode: UPDATE_MODES.includes(au.mode) ? au.mode : DEFAULT_CONFIG.autoUpdate.mode,
+      checkOnAntigravityUpdate: asBool(
+        au.checkOnAntigravityUpdate,
+        DEFAULT_CONFIG.autoUpdate.checkOnAntigravityUpdate
+      ),
+      checkIntervalHours: clampInt(
+        au.checkIntervalHours,
+        1,
+        168,
+        DEFAULT_CONFIG.autoUpdate.checkIntervalHours
+      ),
+      customBaseUrl: asHttpUrl(au.customBaseUrl, DEFAULT_CONFIG.autoUpdate.customBaseUrl)
     },
     external: {
       enabled: asBool(ext.enabled, DEFAULT_CONFIG.external.enabled),
@@ -236,4 +269,21 @@ export function loadBridgeState(dataDir) {
 
 export function saveBridgeState(state, dataDir) {
   atomicWriteJson(resolveBridgeFilePath(dataDir), state);
+}
+
+export function loadUpdateState(dataDir) {
+  const filePath = resolveUpdateStatePath(dataDir);
+  try {
+    if (!fs.existsSync(filePath)) return {};
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return isPlainObject(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveUpdateState(state, dataDir) {
+  const next = isPlainObject(state) ? state : {};
+  atomicWriteJson(resolveUpdateStatePath(dataDir), next);
+  return next;
 }

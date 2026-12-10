@@ -52,6 +52,39 @@ export function resolveSoundsDir(dataDir) {
   return path.join(resolveDataDir(dataDir), 'sounds');
 }
 
+export function resolveUpdateStatePath(dataDir) {
+  return path.join(resolveDataDir(dataDir), 'update-state.json');
+}
+
+/**
+ * Resolve candidate Antigravity desktop installation directories across platforms.
+ */
+export function resolveAntigravityInstallDirs() {
+  const dirs = [];
+  if (process.env.AGY_NOTIFY_ANTIGRAVITY_DIR) {
+    dirs.push(path.resolve(process.env.AGY_NOTIFY_ANTIGRAVITY_DIR));
+  }
+  const home = os.homedir();
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    dirs.push(
+      path.join(localAppData, 'Programs', 'Antigravity'),
+      path.join(programFiles, 'Antigravity'),
+      path.join(localAppData, 'Programs', 'Antigravity - Insiders')
+    );
+  } else if (process.platform === 'darwin') {
+    dirs.push(
+      '/Applications/Antigravity.app/Contents',
+      path.join(home, 'Applications', 'Antigravity.app', 'Contents'),
+      '/Applications/Antigravity - Insiders.app/Contents'
+    );
+  } else {
+    dirs.push('/usr/share/antigravity', '/opt/Antigravity', '/usr/lib/antigravity');
+  }
+  return Array.from(new Set(dirs));
+}
+
 /**
  * Discover Antigravity Stable & Insiders DevToolsActivePort and argv.json fallback ports.
  */

@@ -39,6 +39,32 @@ const UI_STRINGS = {
     issue_global_toast_disabled: 'Windows 系统通知总开关被关闭',
     issue_app_notifications_disabled: 'Windows 中 Antigravity 通知权限被关闭',
     issue_app_sound_disabled: 'Windows 中 Antigravity「允许通知播放声音」未开启',
+    updateCheckTitle: '版本更新与 Antigravity 兼容体检',
+    updateBadgeOk: '已最新 · 兼容',
+    updateBadgeAvail: '发现新版 v{version}',
+    updateBadgeWarn: '兼容异常',
+    updateBadgeOff: '离线 / 未检测',
+    updateSummaryDefault: '插件 v{pluginVer} · Antigravity {agVer}（点击右侧立即执行深度体检与版本检查）',
+    updateSummaryLatest: '当前已是最新 v{pluginVer} · Antigravity {agVer} 兼容体检正常',
+    updateSummaryAvail: '发现新版本 v{latest}（当前 v{pluginVer}）· Antigravity {agVer}',
+    updateSummaryCompatWarn: 'Antigravity {agVer} 兼容体检发现 {count} 项阻断异常，建议升级或查看详情：',
+    updateSummaryError: '检查更新失败：{error}',
+    updateChecking: '正在扫描 Antigravity 兼容状态并检查更新…',
+    updateApplying: '正在下载、校验 SHA-256 并更新插件…',
+    updateAppliedOk: '已更新至 v{version}（守护进程已热重启）！',
+    updateAppliedReload: '已更新至 v{version}！建议重载插件或重启 Antigravity 以刷新 MCP 界面。',
+    updateApplyFail: '更新失败：{error}',
+    btnUpdateCheck: '检查更新 / 体检',
+    btnUpdateApply: '一键更新',
+    auMode: '随 Antigravity 更新检查策略',
+    auModeHint: '检测到新版本时仅提醒还是自动下载校验并安装',
+    auNotify: '仅提醒，手动一键更新（推荐）',
+    auAuto: '静默自动更新并重启守护进程',
+    auOff: '关闭自动检查',
+    auCheckOnAg: 'Antigravity 升级时自动深度体检',
+    auCheckOnAgHint: '检测到宿主版本号变化时自动校验关键界面选择器与 RPC',
+    auCustomBaseUrl: '自定义镜像 / 更新源前缀（可选）',
+    auCustomBaseUrlHint: '留空使用官方 GitHub Releases；可填写代理前缀或 Release JSON 地址',
     secEvents: '提醒事件',
     evNeedsYou: '需要你操作（审批 / 方案确认 / 提问）',
     evNeedsYouHint: '工具审批弹窗、Artifact 方案确认或提问等待输入时立即提醒',
@@ -133,6 +159,32 @@ const UI_STRINGS = {
     issue_global_toast_disabled: 'Windows global notifications (ToastEnabled) are turned off',
     issue_app_notifications_disabled: 'Windows notifications for Antigravity are disabled',
     issue_app_sound_disabled: 'Windows "Allow notifications to play sounds" for Antigravity is off',
+    updateCheckTitle: 'Updates & Antigravity Compatibility',
+    updateBadgeOk: 'Up to date · Compatible',
+    updateBadgeAvail: 'Update v{version}',
+    updateBadgeWarn: 'Compat Warning',
+    updateBadgeOff: 'Offline / Unchecked',
+    updateSummaryDefault: 'Plugin v{pluginVer} · Antigravity {agVer} (click to run deep compatibility & release check)',
+    updateSummaryLatest: 'Up to date (v{pluginVer}) · Antigravity {agVer} compatibility check passed',
+    updateSummaryAvail: 'New version v{latest} available (current v{pluginVer}) · Antigravity {agVer}',
+    updateSummaryCompatWarn: 'Antigravity {agVer} compatibility check found {count} blocking issue(s):',
+    updateSummaryError: 'Update check failed: {error}',
+    updateChecking: 'Scanning Antigravity compatibility & checking GitHub Releases…',
+    updateApplying: 'Downloading, verifying SHA-256, and applying update…',
+    updateAppliedOk: 'Updated to v{version} (daemon restarted)!',
+    updateAppliedReload: 'Updated to v{version}! Reload plugin or restart Antigravity to refresh MCP UI.',
+    updateApplyFail: 'Update failed: {error}',
+    btnUpdateCheck: 'Check Updates / Compat',
+    btnUpdateApply: 'Update Now',
+    auMode: 'Update Check Policy',
+    auModeHint: 'Choose whether to notify only or auto-install verified releases',
+    auNotify: 'Notify only, manual one-click update (Recommended)',
+    auAuto: 'Silent auto-update & restart daemon',
+    auOff: 'Disable automatic checks',
+    auCheckOnAg: 'Deep Compat Check on Antigravity Upgrade',
+    auCheckOnAgHint: 'Automatically verify selectors and RPCs when Antigravity updates',
+    auCustomBaseUrl: 'Custom Mirror / Release URL (Optional)',
+    auCustomBaseUrlHint: 'Leave empty for official GitHub Releases, or enter a mirror prefix / JSON URL',
     secEvents: 'Trigger Events',
     evNeedsYou: 'Needs You (Approval / Plan / Question)',
     evNeedsYouHint: 'Alert immediately on permission prompts, plan review, or questions',
@@ -200,6 +252,7 @@ const UI_STRINGS = {
 let currentConfig = null;
 let currentBridgeStatus = { cdpConnected: false };
 let currentAudioStatus = null;
+let currentUpdateStatus = null;
 let currentHistory = [];
 let saveTimer = null;
 
@@ -365,7 +418,82 @@ function applyI18n() {
   }
   renderSummaryBadges();
   renderAudioStatus();
+  renderUpdateStatus();
   renderHistory();
+}
+
+function renderUpdateStatus() {
+  const card = document.getElementById('update-check-card');
+  const badge = document.getElementById('update-check-badge');
+  const summary = document.getElementById('update-check-summary');
+  const list = document.getElementById('update-check-issues');
+  const applyBtn = document.getElementById('btn-update-apply');
+  if (!card || !badge || !summary || !list || !applyBtn) return;
+
+  list.innerHTML = '';
+  const st = currentUpdateStatus;
+  if (!st || st.bridgeOffline) {
+    card.className = 'audio-banner audio-banner-muted';
+    badge.className = 'pill pill-muted';
+    badge.textContent = uiT('updateBadgeOff');
+    summary.textContent = uiT('updateSummaryDefault', {
+      pluginVer: APP_VERSION,
+      agVer: '—'
+    });
+    list.classList.add('hidden');
+    applyBtn.classList.add('hidden');
+    return;
+  }
+
+  const pluginVer = st.currentVersion || APP_VERSION;
+  const agVer = st.antigravityVersion || st.compat?.antigravityVersion || '—';
+  const compatIssues = Array.isArray(st.compat?.issues) ? st.compat.issues : [];
+  const blocking = compatIssues.filter((i) => i?.severity === 'blocking');
+  const rel = st.release;
+  const updateAvail = Boolean(rel?.ok && rel?.updateAvailable && rel?.latestVersion);
+
+  if (blocking.length > 0) {
+    card.className = 'audio-banner audio-banner-warn';
+    badge.className = 'pill pill-warn';
+    badge.textContent = uiT('updateBadgeWarn');
+    summary.textContent = uiT('updateSummaryCompatWarn', { agVer, count: blocking.length });
+    blocking.forEach((issue) => {
+      const li = document.createElement('li');
+      li.textContent = issue.message || issue.code;
+      list.appendChild(li);
+    });
+    list.classList.remove('hidden');
+  } else if (updateAvail) {
+    card.className = 'audio-banner audio-banner-warn';
+    badge.className = 'pill pill-warn';
+    badge.textContent = uiT('updateBadgeAvail', { version: rel.latestVersion });
+    summary.textContent = uiT('updateSummaryAvail', {
+      latest: rel.latestVersion,
+      pluginVer,
+      agVer
+    });
+    list.classList.add('hidden');
+  } else if (rel && rel.ok === false && rel.error) {
+    card.className = 'audio-banner audio-banner-muted';
+    badge.className = 'pill pill-muted';
+    badge.textContent = uiT('updateBadgeOff');
+    summary.textContent = uiT('updateSummaryError', { error: rel.error });
+    list.classList.add('hidden');
+  } else if (st.lastCheckAt) {
+    card.className = 'audio-banner audio-banner-ok';
+    badge.className = 'pill pill-ok';
+    badge.textContent = uiT('updateBadgeOk');
+    summary.textContent = uiT('updateSummaryLatest', { pluginVer, agVer });
+    list.classList.add('hidden');
+  } else {
+    card.className = 'audio-banner audio-banner-muted';
+    badge.className = 'pill pill-muted';
+    badge.textContent = uiT('updateBadgeOff');
+    summary.textContent = uiT('updateSummaryDefault', { pluginVer, agVer });
+    list.classList.add('hidden');
+  }
+
+  applyBtn.classList.toggle('hidden', !updateAvail || !rel?.downloadUrl);
 }
 
 function renderHistory() {
@@ -432,6 +560,10 @@ function bindConfigToDom(cfg) {
   setChecked('cfg-priv-hideLocalDetails', cfg.privacy?.hideLocalDetails);
   setChecked('cfg-priv-hideExternalDetails', cfg.privacy?.hideExternalDetails);
 
+  setVal('cfg-au-mode', cfg.autoUpdate?.mode || 'notify');
+  setChecked('cfg-au-checkOnAntigravityUpdate', cfg.autoUpdate?.checkOnAntigravityUpdate !== false);
+  setVal('cfg-au-customBaseUrl', cfg.autoUpdate?.customBaseUrl || '');
+
   setChecked('cfg-ext-enabled', cfg.external?.enabled);
   setChecked('cfg-ext-respectQuietPolicy', cfg.external?.respectQuietPolicy);
   setChecked('cfg-ext-ev-needsYou', cfg.external?.events?.needsYou);
@@ -490,6 +622,12 @@ function readConfigFromDom() {
       hideLocalDetails: checked('cfg-priv-hideLocalDetails'),
       hideExternalDetails: checked('cfg-priv-hideExternalDetails')
     },
+    autoUpdate: {
+      ...(currentConfig?.autoUpdate || {}),
+      mode: val('cfg-au-mode') || 'notify',
+      checkOnAntigravityUpdate: checked('cfg-au-checkOnAntigravityUpdate'),
+      customBaseUrl: val('cfg-au-customBaseUrl')
+    },
     external: {
       enabled: checked('cfg-ext-enabled'),
       respectQuietPolicy: checked('cfg-ext-respectQuietPolicy'),
@@ -531,7 +669,7 @@ function showSavedBanner(msgKey = 'saved') {
   setTimeout(() => banner.classList.add('hidden'), 1800);
 }
 
-const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.3';
+const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.4';
 const app = new App({ name: 'Notify Me', version: APP_VERSION }, {});
 
 function applyStatePayload(payload) {
@@ -541,6 +679,9 @@ function applyStatePayload(payload) {
     currentAudioStatus = payload.audioStatus;
   } else if (payload.config) {
     currentAudioStatus = { ok: false, staleMcp: true };
+  }
+  if ('updateStatus' in payload) {
+    currentUpdateStatus = payload.updateStatus;
   }
   if (Array.isArray(payload.history)) currentHistory = payload.history;
   if (payload.config) bindConfigToDom(payload.config);
@@ -727,6 +868,68 @@ document.getElementById('btn-clear-history').addEventListener('click', async () 
   currentHistory = [];
   renderSummaryBadges();
   renderHistory();
+});
+
+document.getElementById('btn-update-check')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-update-check');
+  const summary = document.getElementById('update-check-summary');
+  if (btn) btn.disabled = true;
+  if (summary) summary.textContent = uiT('updateChecking');
+  try {
+    const res = await app.callServerTool({ name: 'agy_notify_check_updates', arguments: { deep: true } });
+    if (res?.structuredContent && res.structuredContent.ok !== false) {
+      currentUpdateStatus = res.structuredContent;
+    } else {
+      currentUpdateStatus = {
+        ...(currentUpdateStatus || {}),
+        bridgeOffline: Boolean(res?.structuredContent?.bridgeOffline),
+        release: { ok: false, error: extractToolErrorMessage(res, null) }
+      };
+    }
+  } catch (err) {
+    currentUpdateStatus = {
+      ...(currentUpdateStatus || {}),
+      release: { ok: false, error: extractToolErrorMessage(null, err) }
+    };
+  } finally {
+    if (btn) btn.disabled = false;
+    renderUpdateStatus();
+  }
+});
+
+document.getElementById('btn-update-apply')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-update-apply');
+  const summary = document.getElementById('update-check-summary');
+  if (btn) btn.disabled = true;
+  if (summary) summary.textContent = uiT('updateApplying');
+  try {
+    const res = await app.callServerTool({ name: 'agy_notify_apply_update', arguments: {} });
+    const sc = res?.structuredContent || {};
+    if (sc.ok) {
+      currentUpdateStatus = {
+        ...(currentUpdateStatus || {}),
+        currentVersion: sc.toVersion || currentUpdateStatus?.currentVersion,
+        release: { ...(currentUpdateStatus?.release || {}), updateAvailable: false }
+      };
+      renderUpdateStatus();
+      if (summary) {
+        summary.textContent = sc.mcpRefreshed
+          ? uiT('updateAppliedOk', { version: sc.toVersion })
+          : uiT('updateAppliedReload', { version: sc.toVersion });
+      }
+      showSavedBanner('saved');
+    } else if (summary) {
+      summary.textContent = uiT('updateApplyFail', {
+        error: sc.error || extractToolErrorMessage(res, null)
+      });
+    }
+  } catch (err) {
+    if (summary) {
+      summary.textContent = uiT('updateApplyFail', { error: extractToolErrorMessage(null, err) });
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 });
 
 await app.connect();

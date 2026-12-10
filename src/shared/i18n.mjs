@@ -41,7 +41,13 @@ const MESSAGES = {
     actionAllowOnce: '允许一次',
     actionReject: '拒绝',
     actionSend: '发送',
-    replyPlaceholder: '输入回复发送给 Agent...'
+    replyPlaceholder: '输入回复发送给 Agent...',
+    titleUpdateAvailable: 'Notify Me 有新版本 v{version}',
+    bodyUpdateAvailable: '检测到新版本（当前 v{current}），请在 Notify Me 设置面板一键更新。',
+    titleUpdateApplied: 'Notify Me 已自动更新至 v{version}',
+    bodyUpdateApplied: '守护进程已热重启生效；若设置面板未刷新，请重载插件或重启 Antigravity。',
+    titleCompatWarning: 'Antigravity {agVersion} 兼容体检发现异常',
+    bodyCompatWarning: '检测到 {count} 项关键界面/接口变更（{summary}），建议检查插件更新。'
   },
   en: {
     defaultConvTitle: 'Antigravity Chat',
@@ -71,7 +77,13 @@ const MESSAGES = {
     actionAllowOnce: 'Allow Once',
     actionReject: 'Reject',
     actionSend: 'Send',
-    replyPlaceholder: 'Reply to Agent...'
+    replyPlaceholder: 'Reply to Agent...',
+    titleUpdateAvailable: 'Notify Me v{version} available',
+    bodyUpdateAvailable: 'New release available (current v{current}). Open Notify Me settings to update with one click.',
+    titleUpdateApplied: 'Notify Me updated to v{version}',
+    bodyUpdateApplied: 'Daemon restarted automatically. Reload the plugin or restart Antigravity if the settings panel looks stale.',
+    titleCompatWarning: 'Antigravity {agVersion} compatibility warning',
+    bodyCompatWarning: 'Detected {count} critical UI/API change(s) ({summary}). Check for a plugin update.'
   }
 };
 

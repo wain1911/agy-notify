@@ -21,6 +21,22 @@ test('mapHookPayloadToEvent maps ask_question, artifact RequestFeedback, and Sto
   });
   assert.equal(nonQ, null);
 
+  const customPermUpper = mapHookPayloadToEvent('pre_tool_use', {
+    conversationId: 'c1p',
+    toolCall: { name: 'ask_custom_permission', args: { Grant: 'Allow access to production API' } }
+  });
+  assert.equal(customPermUpper.category, 'needs_you');
+  assert.equal(customPermUpper.subtype, 'approval');
+  assert.equal(customPermUpper.summary, 'Allow access to production API');
+
+  const customPermLower = mapHookPayloadToEvent('pre_tool_use', {
+    conversationId: 'c1p2',
+    toolCall: { name: 'ask_custom_permission', args: { grant: 'write:external_db' } }
+  });
+  assert.equal(customPermLower.category, 'needs_you');
+  assert.equal(customPermLower.subtype, 'approval');
+  assert.equal(customPermLower.summary, 'write:external_db');
+
   const plan = mapHookPayloadToEvent('post_tool_use', {
     conversationId: 'c2',
     toolCall: {

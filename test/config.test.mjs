@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_CONFIG, loadConfig, normalizeConfig, saveConfig } from '../src/shared/config.mjs';
+import {
+  DEFAULT_CONFIG,
+  loadConfig,
+  loadUpdateState,
+  normalizeConfig,
+  saveConfig,
+  saveUpdateState
+} from '../src/shared/config.mjs';
 
 test('normalizeConfig applies defaults and clamps invalid values', () => {
   const cfg = normalizeConfig({
@@ -74,6 +81,42 @@ test('saveConfig and loadConfig persist atomically', () => {
 
     const loaded = loadConfig(tmpDir);
     assert.deepEqual(loaded, saved);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('config normalizes autoUpdate defaults and persists update-state.json', () => {
+  assert.equal(DEFAULT_CONFIG.autoUpdate.mode, 'notify');
+  assert.equal(DEFAULT_CONFIG.autoUpdate.checkOnAntigravityUpdate, true);
+  assert.equal(DEFAULT_CONFIG.autoUpdate.checkIntervalHours, 24);
+  assert.equal(DEFAULT_CONFIG.autoUpdate.customBaseUrl, '');
+
+  const sanitized = normalizeConfig({
+    autoUpdate: {
+      mode: 'invalid-mode',
+      checkOnAntigravityUpdate: false,
+      checkIntervalHours: 999,
+      customBaseUrl: 'javascript:alert(1)'
+    }
+  });
+  assert.equal(sanitized.autoUpdate.mode, 'notify');
+  assert.equal(sanitized.autoUpdate.checkOnAntigravityUpdate, false);
+  assert.equal(sanitized.autoUpdate.checkIntervalHours, 168);
+  assert.equal(sanitized.autoUpdate.customBaseUrl, '');
+
+  const validMirror = normalizeConfig({
+    autoUpdate: { mode: 'auto', customBaseUrl: 'https://ghfast.top///' }
+  });
+  assert.equal(validMirror.autoUpdate.mode, 'auto');
+  assert.equal(validMirror.autoUpdate.customBaseUrl, 'https://ghfast.top');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-updstate-'));
+  try {
+    saveUpdateState({ lastSeenAntigravityVersion: '2.39.0', lastNotifiedRelease: '1.0.4' }, tmpDir);
+    const loadedState = loadUpdateState(tmpDir);
+    assert.equal(loadedState.lastSeenAntigravityVersion, '2.39.0');
+    assert.equal(loadedState.lastNotifiedRelease, '1.0.4');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

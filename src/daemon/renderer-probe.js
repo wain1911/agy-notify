@@ -230,6 +230,16 @@
     return '';
   }
 
+  function resolveCsrfToken() {
+    const fromCfg = window.__APP_CONFIG__?.csrfToken;
+    if (fromCfg) return String(fromCfg);
+    try {
+      return String(window.localStorage?.getItem?.('agy_session_csrf_token') || '');
+    } catch {
+      return '';
+    }
+  }
+
   async function getConversationMeta(conversationId) {
     const id = String(conversationId || '').trim();
     if (!id) return null;
@@ -241,13 +251,18 @@
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), 450) : null;
       try {
-        const csrf = window.__APP_CONFIG__?.csrfToken || '';
+        const csrf = resolveCsrfToken();
         const res = await rawFetch('/product.v1.ConversationService/GetConversation', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'Connect-Protocol-Version': '1',
-            ...(csrf ? { 'x-antigravity-csrf-token': csrf } : {})
+            ...(csrf
+              ? {
+                  'x-antigravity-csrf-token': csrf,
+                  'x-codeium-csrf-token': csrf
+                }
+              : {})
           },
           body: JSON.stringify({ conversationId: id }),
           ...(controller ? { signal: controller.signal } : {})
@@ -618,6 +633,16 @@
     return Boolean(el.disabled) || el.getAttribute?.('aria-disabled') === 'true';
   }
 
+  function isSubagentApprovalButton(el) {
+    if (!el) return false;
+    const tid = el.getAttribute?.('data-testid');
+    if (tid === 'subagent-approve' || tid === 'subagent-deny') return true;
+    if (typeof el.closest === 'function' && el.closest('[data-testid="subagent-node"]')) {
+      return true;
+    }
+    return false;
+  }
+
   function normalizeButtonLabel(txt) {
     return String(txt || '')
       .replace(/\s+/g, ' ')
@@ -653,7 +678,7 @@
       if (cur === document.body || cur === document.documentElement) break;
       const siblings = cur.querySelectorAll ? cur.querySelectorAll('button, [role="button"]') : [];
       for (const sib of siblings) {
-        if (sib === btn || !isElementVisible(sib) || isElementDisabled(sib)) continue;
+        if (sib === btn || !isElementVisible(sib) || isElementDisabled(sib) || isSubagentApprovalButton(sib)) continue;
         const sibTxt = normalizeButtonLabel(sib.textContent);
         if (sibTxt && sibTxt.length <= 160 && REJECT_SIBLING_RE.test(sibTxt)) {
           return cur;
@@ -798,7 +823,7 @@
     // 3. Legacy / generic button-based approval cards
     const buttons = document.querySelectorAll('button, [role="button"]') || [];
     for (const btn of buttons) {
-      if (!checkVis(btn) || isElementDisabled(btn)) continue;
+      if (!checkVis(btn) || isElementDisabled(btn) || isSubagentApprovalButton(btn)) continue;
       if (isInsideSeenContainer(btn, seenContainers)) continue;
       const txt = normalizeButtonLabel(btn.textContent);
       if (!txt || txt.length > 160) continue;
@@ -828,7 +853,7 @@
         ? scope.querySelectorAll('button, [role="button"]') || []
         : [];
     for (const btn of list) {
-      if (!checkVis(btn) || isElementDisabled(btn)) continue;
+      if (!checkVis(btn) || isElementDisabled(btn) || isSubagentApprovalButton(btn)) continue;
       const txt = normalizeButtonLabel(btn.textContent);
       if (!txt || txt.length > 160) continue;
       if (disallowRe && disallowRe.test(txt)) continue;
@@ -1104,14 +1129,34 @@
     bodyObserver.observe(document.body, { childList: true, subtree: true });
   }
 
+  function extractWaitingStepPermission(step = {}) {
+    const ri = step?.requestedInteraction;
+    if (!ri || typeof ri !== 'object') return null;
+    if (ri.permission && typeof ri.permission === 'object') return ri.permission;
+    if (ri.interaction?.permission && typeof ri.interaction.permission === 'object') {
+      return ri.interaction.permission;
+    }
+    if (ri.interaction?.value && typeof ri.interaction.value === 'object') {
+      return ri.interaction.value;
+    }
+    return null;
+  }
+
   function extractWaitingStepSummary(step = {}) {
+    const perm = extractWaitingStepPermission(step);
+    const wf = perm?.workflowCall;
+    const target = perm?.resource?.target || '';
+    const wfSummary = wf
+      ? wf.toolName && target
+        ? `${wf.toolName}: ${target}`
+        : target || wf.toolName || wf.workflowDescription || ''
+      : '';
     const raw =
-      step?.requestedInteraction?.permission?.resource?.target ||
-      step?.requestedInteraction?.interaction?.permission?.resource?.target ||
-      step?.requestedInteraction?.interaction?.value?.resource?.target ||
+      wfSummary ||
+      target ||
       step?.runCommand?.commandLine ||
       step?.openBrowserUrl?.url ||
-      step?.requestedInteraction?.permission?.actionDescription ||
+      perm?.actionDescription ||
       '';
     const text = String(raw || '').replace(/\s+/g, ' ').trim();
     if (!text) return '';
@@ -1122,7 +1167,7 @@
     if (state.disposed || !state.config.enabled || state.trajectoryPollInFlight || !rawFetch) {
       return { ok: false, skipped: true };
     }
-    const csrf = window.__APP_CONFIG__?.csrfToken || '';
+    const csrf = resolveCsrfToken();
     if (!csrf) {
       return { ok: false, skipped: true, reason: 'missing_csrf' };
     }
@@ -1166,7 +1211,9 @@
 
         for (const ws of waiting) {
           const stepIdx = ws?.stepIndex ?? ws?.step_index ?? 0;
-          const key = `${cascadeId}:${stepIdx}`;
+          const perm = extractWaitingStepPermission(ws?.step);
+          const callIdx = perm?.workflowCall?.callIndex;
+          const key = callIdx != null ? `${cascadeId}:${stepIdx}:${callIdx}` : `${cascadeId}:${stepIdx}`;
           activeKeys.add(key);
           if (!state.seenWaitingSteps.has(key)) {
             pendingNew.push({ key, cascadeId, traj, ws });
@@ -1233,6 +1280,102 @@
     }
   }
 
+  async function probeAudioUrl(url) {
+    if (!rawFetch) return false;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
+    try {
+      let res = await rawFetch(url, {
+        method: 'HEAD',
+        ...(controller ? { signal: controller.signal } : {})
+      });
+      if (res && res.status === 405) {
+        res = await rawFetch(url, {
+          method: 'GET',
+          ...(controller ? { signal: controller.signal } : {})
+        });
+      }
+      return Boolean(res && res.ok);
+    } catch {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function runRuntimeSelfCheck() {
+    const csrf = resolveCsrfToken();
+    const hasChatInput = Boolean(
+      document.querySelector?.(
+        '[aria-label="Message input"][contenteditable="true"], [contenteditable="true"][role="combobox"], textarea[aria-label*="Message" i], textarea'
+      )
+    );
+    const [audioActionRequiredOk, audioCascadeDoneOk] = await Promise.all([
+      probeAudioUrl('/antigravityActionRequired.mp3'),
+      probeAudioUrl('/antigravityCascadeDone.mp3')
+    ]);
+
+    let trajectoriesRpcOk = false;
+    if (rawFetch && csrf) {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
+      try {
+        const res = await rawFetch('/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Connect-Protocol-Version': '1',
+            'x-codeium-csrf-token': csrf,
+            'x-antigravity-csrf-token': csrf
+          },
+          body: '{}',
+          ...(controller ? { signal: controller.signal } : {})
+        });
+        trajectoriesRpcOk = Boolean(res && res.ok);
+      } catch {
+        trajectoriesRpcOk = false;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    return {
+      ok: true,
+      hasHostApi: isHostApp,
+      hasCsrfToken: Boolean(csrf),
+      hasChatInput,
+      audioActionRequiredOk,
+      audioCascadeDoneOk,
+      trajectoriesRpcOk
+    };
+  }
+
+  async function refreshMcpServer(serverName = 'agy-notify_notify') {
+    if (!rawFetch) return { ok: false, status: 0 };
+    const csrf = resolveCsrfToken();
+    if (!csrf) return { ok: false, status: 0 };
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
+    try {
+      const res = await rawFetch('/exa.language_server_pb.LanguageServerService/RefreshMcpServers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-codeium-csrf-token': csrf,
+          'x-antigravity-csrf-token': csrf
+        },
+        body: JSON.stringify({ serverName }),
+        ...(controller ? { signal: controller.signal } : {})
+      });
+      return { ok: Boolean(res?.ok), status: res?.status || 0 };
+    } catch {
+      return { ok: false, status: 0 };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   installDuplicateGuard();
   void pollWaitingTrajectories();
   if (typeof setInterval === 'function') {
@@ -1242,7 +1385,7 @@
   }
 
   window.__agyNotifyProbe = {
-    version: '1.9.0',
+    version: '1.11.0',
     configure({ bridgeUrl, bridgeToken, config }) {
       if (bridgeUrl) state.bridgeUrl = bridgeUrl;
       if (bridgeToken) state.bridgeToken = bridgeToken;
@@ -1252,6 +1395,8 @@
     getWindowState,
     getConversationMeta,
     pollWaitingTrajectories,
+    runRuntimeSelfCheck,
+    refreshMcpServer,
     showNotification,
     dismissNotifications,
     focusConversation,

@@ -8,29 +8,42 @@ import {
   CRITICAL_STATIC_MARKERS,
   detectAntigravityInstallation,
   inspectLanguageServerBundle,
-  readAsarPackageJson,
+  readMacInfoPlistVersion,
+  readPeExecutableVersion,
+  readPlainJsonVersion,
   runCompatibilityCheck
 } from '../src/core/compat.mjs';
 
-function buildSyntheticAsar(pkgObj) {
-  const pkgBytes = Buffer.from(JSON.stringify(pkgObj), 'utf8');
-  const headerObj = {
-    files: {
-      'package.json': {
-        size: pkgBytes.length,
-        offset: '0'
-      }
-    }
-  };
-  const jsonBytes = Buffer.from(JSON.stringify(headerObj), 'utf8');
-  const pad = (4 - (jsonBytes.length % 4)) % 4;
-  const headerSize = 4 + 4 + jsonBytes.length + pad;
-  const hdr = Buffer.alloc(16);
-  hdr.writeUInt32LE(4, 0);
-  hdr.writeUInt32LE(headerSize, 4);
-  hdr.writeUInt32LE(headerSize - 4, 8);
-  hdr.writeUInt32LE(jsonBytes.length, 12);
-  return Buffer.concat([hdr, jsonBytes, Buffer.alloc(pad), pkgBytes]);
+function buildSyntheticPeWithVersion(major, minor, patch, build = 0) {
+  const peOff = 0x80;
+  const optHeaderSize = 224;
+  const secOff = peOff + 24 + optHeaderSize;
+  const rsrcRawPtr = 0x400;
+
+  const vsFixed = Buffer.alloc(52);
+  vsFixed.writeUInt32LE(0xfeef04bd, 0); // dwSignature
+  vsFixed.writeUInt32LE(0x00010000, 4); // dwStrucVersion
+  vsFixed.writeUInt32LE(((major & 0xffff) << 16) | (minor & 0xffff), 8); // dwFileVersionMS
+  vsFixed.writeUInt32LE(((patch & 0xffff) << 16) | (build & 0xffff), 12); // dwFileVersionLS
+  vsFixed.writeUInt32LE(((major & 0xffff) << 16) | (minor & 0xffff), 16); // dwProductVersionMS
+  vsFixed.writeUInt32LE(((patch & 0xffff) << 16) | (build & 0xffff), 20); // dwProductVersionLS
+
+  const rsrcPadding = Buffer.from('PADDING_BEFORE_VS_VERSION_INFO');
+  const rsrcData = Buffer.concat([rsrcPadding, vsFixed]);
+
+  const buf = Buffer.alloc(rsrcRawPtr + rsrcData.length);
+  buf.writeUInt16LE(0x5a4d, 0); // MZ
+  buf.writeUInt32LE(peOff, 0x3c); // e_lfanew
+  buf.writeUInt32LE(0x00004550, peOff); // PE\0\0
+  buf.writeUInt16LE(1, peOff + 6); // NumberOfSections
+  buf.writeUInt16LE(optHeaderSize, peOff + 20); // SizeOfOptionalHeader
+
+  buf.write('.rsrc', secOff, 'ascii');
+  buf.writeUInt32LE(rsrcData.length, secOff + 16); // SizeOfRawData
+  buf.writeUInt32LE(rsrcRawPtr, secOff + 20); // PointerToRawData
+
+  rsrcData.copy(buf, rsrcRawPtr);
+  return buf;
 }
 
 function buildSyntheticEmbeddedZipBinary(mainJsText) {
@@ -69,30 +82,59 @@ function buildSyntheticEmbeddedZipBinary(mainJsText) {
   return Buffer.concat([prefixPad, localHeader, nameBuf, compBuf, cdHeader, nameBuf, eocd]);
 }
 
-test('readAsarPackageJson and detectAntigravityInstallation parse synthetic ASAR', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-compat-asar-'));
+test('readPeExecutableVersion and detectAntigravityInstallation parse synthetic PE executable', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-compat-pe-'));
   try {
     const resDir = path.join(tmpDir, 'resources');
     const binDir = path.join(resDir, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
-    const asarPath = path.join(resDir, 'app.asar');
-    fs.writeFileSync(
-      asarPath,
-      buildSyntheticAsar({ name: 'antigravity', productName: 'Antigravity', version: '2.39.0' })
-    );
+    const exePath = path.join(tmpDir, 'Antigravity.exe');
+    fs.writeFileSync(exePath, buildSyntheticPeWithVersion(2, 39, 0, 0));
     const binName = process.platform === 'win32' ? 'language_server.exe' : 'language_server';
     const lsPath = path.join(binDir, binName);
     fs.writeFileSync(lsPath, Buffer.from('stub'));
 
-    const pkg = readAsarPackageJson(asarPath);
+    const pkg = readPeExecutableVersion(exePath);
     assert.deepEqual(pkg, { name: 'antigravity', productName: 'Antigravity', version: '2.39.0' });
 
     const detected = detectAntigravityInstallation({ installDirs: [tmpDir] });
     assert.equal(detected.found, true);
     assert.equal(detected.version, '2.39.0');
+    assert.equal(detected.executablePath, exePath);
     assert.equal(detected.languageServerPath, lsPath);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('readMacInfoPlistVersion and readPlainJsonVersion detect non-PE installations', () => {
+  const tmpMac = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-compat-plist-'));
+  const tmpLinux = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-compat-json-'));
+  try {
+    const plistPath = path.join(tmpMac, 'Info.plist');
+    fs.writeFileSync(
+      plistPath,
+      '<?xml version="1.0"?><plist><dict><key>CFBundleDisplayName</key><string>Antigravity</string><key>CFBundleShortVersionString</key><string>2.41.2</string></dict></plist>',
+      'utf8'
+    );
+    const macMeta = readMacInfoPlistVersion(plistPath);
+    assert.deepEqual(macMeta, { name: 'antigravity', productName: 'Antigravity', version: '2.41.2' });
+    const macDetected = detectAntigravityInstallation({ installDirs: [tmpMac] });
+    assert.equal(macDetected.found, true);
+    assert.equal(macDetected.version, '2.41.2');
+
+    const appDir = path.join(tmpLinux, 'resources', 'app');
+    fs.mkdirSync(appDir, { recursive: true });
+    const pkgPath = path.join(appDir, 'package.json');
+    fs.writeFileSync(pkgPath, JSON.stringify({ name: 'antigravity', productName: 'Antigravity', version: '2.42.0' }));
+    const jsonMeta = readPlainJsonVersion(pkgPath);
+    assert.deepEqual(jsonMeta, { name: 'antigravity', productName: 'Antigravity', version: '2.42.0' });
+    const linuxDetected = detectAntigravityInstallation({ installDirs: [tmpLinux] });
+    assert.equal(linuxDetected.found, true);
+    assert.equal(linuxDetected.version, '2.42.0');
+  } finally {
+    fs.rmSync(tmpMac, { recursive: true, force: true });
+    fs.rmSync(tmpLinux, { recursive: true, force: true });
   }
 });
 
@@ -142,8 +184,8 @@ test('runCompatibilityCheck combines runtime probe and deep static inspection', 
     const binDir = path.join(resDir, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
     fs.writeFileSync(
-      path.join(resDir, 'app.asar'),
-      buildSyntheticAsar({ name: 'antigravity', productName: 'Antigravity', version: '2.40.0' })
+      path.join(tmpDir, 'Antigravity.exe'),
+      buildSyntheticPeWithVersion(2, 40, 0, 0)
     );
     const binName = process.platform === 'win32' ? 'language_server.exe' : 'language_server';
     fs.writeFileSync(
@@ -169,6 +211,23 @@ test('runCompatibilityCheck combines runtime probe and deep static inspection', 
     assert.equal(healthyReport.healthy, true);
     assert.equal(healthyReport.antigravityVersion, '2.40.0');
     assert.equal(healthyReport.mode, 'deep');
+
+    const runtimeFallbackReport = await runCompatibilityCheck({
+      installDirs: [path.join(tmpDir, 'missing-dir')],
+      deep: false,
+      probeRuntime: async () => ({
+        ok: true,
+        hasHostApi: true,
+        hasCsrfToken: true,
+        hasChatInput: true,
+        audioActionRequiredOk: true,
+        audioCascadeDoneOk: true,
+        trajectoriesRpcOk: true,
+        antigravityVersion: '2.40.1'
+      })
+    });
+    assert.equal(runtimeFallbackReport.healthy, true);
+    assert.equal(runtimeFallbackReport.antigravityVersion, '2.40.1');
 
     const brokenReport = await runCompatibilityCheck({
       installDirs: [tmpDir],

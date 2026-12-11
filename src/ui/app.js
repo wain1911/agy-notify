@@ -669,7 +669,7 @@ function showSavedBanner(msgKey = 'saved') {
   setTimeout(() => banner.classList.add('hidden'), 1800);
 }
 
-const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.4';
+const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.1.0';
 const app = new App({ name: 'Notify Me', version: APP_VERSION }, {});
 
 function applyStatePayload(payload) {

@@ -1635,7 +1635,7 @@ async function runDaemon() {
         if (attached.has(wsUrl)) {
           const existing = attached.get(wsUrl);
           const alive = await existing.client
-            .evaluate("window.__agyNotifyProbe?.version === '1.11.0'")
+            .evaluate("window.__agyNotifyProbe?.version === '1.12.0'")
             .catch(() => false);
           if (alive) continue;
           existing.client.close();

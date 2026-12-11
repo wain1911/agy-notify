@@ -1339,6 +1339,24 @@
       }
     }
 
+    let antigravityVersion = '';
+    try {
+      const cfgVer =
+        typeof window.__APP_CONFIG__?.version === 'string'
+          ? window.__APP_CONFIG__.version.trim()
+          : '';
+      if (cfgVer) {
+        antigravityVersion = cfgVer;
+      } else {
+        const uaMatch = String(navigator?.userAgent || '').match(
+          /Antigravity\/(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/i
+        );
+        if (uaMatch) antigravityVersion = uaMatch[1];
+      }
+    } catch {
+      antigravityVersion = '';
+    }
+
     return {
       ok: true,
       hasHostApi: isHostApp,
@@ -1346,7 +1364,8 @@
       hasChatInput,
       audioActionRequiredOk,
       audioCascadeDoneOk,
-      trajectoriesRpcOk
+      trajectoriesRpcOk,
+      antigravityVersion
     };
   }
 
@@ -1385,7 +1404,7 @@
   }
 
   window.__agyNotifyProbe = {
-    version: '1.11.0',
+    version: '1.12.0',
     configure({ bridgeUrl, bridgeToken, config }) {
       if (bridgeUrl) state.bridgeUrl = bridgeUrl;
       if (bridgeToken) state.bridgeToken = bridgeToken;

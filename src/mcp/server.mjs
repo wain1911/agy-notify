@@ -21,7 +21,7 @@ import { dismissOsNotifications, sendOsNotification } from '../notifiers/index.m
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
-const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.0.4';
+const APP_VERSION = typeof __AGY_NOTIFY_VERSION__ === 'string' ? __AGY_NOTIFY_VERSION__ : '1.1.0';
 
 const APP_URI = 'ui://agy-notify/settings.html';
 const APP_MIME = 'text/html;profile=mcp-app';

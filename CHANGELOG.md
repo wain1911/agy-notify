@@ -5,6 +5,24 @@ All notable changes to **agy-notify** are documented in this file.
 
 ---
 
+## [1.1.0] - 2026-12-11
+
+### 中文更新说明
+
+#### 变更与修复
+- **零 ASAR 接触的 Antigravity 版本检测**：
+  - [src/core/compat.mjs](src/core/compat.mjs) 移除对 `app.asar` 文件头的只读解析，改为纯 Node.js 读取多平台非 ASAR 元数据（Windows PE `.rsrc` 版本资源、macOS `Info.plist`、Linux/解包目录 `package.json` / `product.json`），并结合 CDP 运行时 `window.__APP_CONFIG__.version` / `User-Agent` 兜底识别 Antigravity 版本号，彻底避免在 AGY Market 能力扫描中被误判为 `app-asar` 补丁插件。
+  - 渲染进程探针升级至 `1.12.0`（[src/daemon/renderer-probe.js](src/daemon/renderer-probe.js) 与 [src/daemon/cdp-bridge.mjs](src/daemon/cdp-bridge.mjs) 同步），`runRuntimeSelfCheck` 附带返回运行时检测到的 `antigravityVersion`。
+
+### English
+
+#### Changed & Fixed
+- **Zero-ASAR Antigravity Version Detection**:
+  - Replaced ASAR header reading in [src/core/compat.mjs](src/core/compat.mjs) with pure-Node non-ASAR metadata readers (Windows PE `.rsrc` version resource, macOS `Info.plist`, unpacked `package.json` / `product.json`) plus CDP runtime fallback via `window.__APP_CONFIG__.version` / `User-Agent`, ensuring `agy-notify` never touches `app.asar` and avoids false `app-asar` capability tagging in AGY Market.
+  - Bumped renderer probe to `1.12.0` ([src/daemon/renderer-probe.js](src/daemon/renderer-probe.js) and [src/daemon/cdp-bridge.mjs](src/daemon/cdp-bridge.mjs)), returning `antigravityVersion` from `runRuntimeSelfCheck`.
+
+---
+
 ## [1.0.4] - 2026-12-10
 
 ### 中文更新说明

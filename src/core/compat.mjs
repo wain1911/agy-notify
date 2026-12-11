@@ -1,6 +1,7 @@
 /**
  * Layered compatibility inspector for Antigravity desktop updates.
- * - Reads local app.asar header/package.json to detect Antigravity version.
+ * - Detects Antigravity version from non-ASAR host metadata (Windows PE version resource,
+ *   macOS Info.plist, unpacked package.json / product.json) with CDP runtime fallback.
  * - Combines lightweight CDP runtime checks with optional deep static inspection
  *   of language_server's embedded frontend ZIP bundle.
  */
@@ -30,38 +31,83 @@ export const ADVISORY_STATIC_MARKERS = [
   'GetConversation'
 ];
 
+function formatQuadVersion(ms, ls) {
+  const major = (ms >>> 16) & 0xffff;
+  const minor = ms & 0xffff;
+  const patch = (ls >>> 16) & 0xffff;
+  const build = ls & 0xffff;
+  if (major === 0 && minor === 0 && patch === 0 && build === 0) return '';
+  return build === 0 ? `${major}.${minor}.${patch}` : `${major}.${minor}.${patch}.${build}`;
+}
+
 /**
- * Read package.json metadata directly from an Electron ASAR archive header.
+ * Read FileVersion / ProductVersion from a Windows PE executable's `.rsrc` section.
  */
-export function readAsarPackageJson(asarPath) {
-  if (!asarPath || !fs.existsSync(asarPath)) return null;
+export function readPeExecutableVersion(exePath) {
+  if (!exePath || !fs.existsSync(exePath)) return null;
   let fd = null;
   try {
-    fd = fs.openSync(asarPath, 'r');
-    const hdr = Buffer.alloc(16);
-    if (fs.readSync(fd, hdr, 0, 16, 0) < 16) return null;
-    const headerSize = hdr.readUInt32LE(4);
-    const jsonLen = hdr.readUInt32LE(12);
-    if (!jsonLen || jsonLen > 32 * 1024 * 1024) return null;
-    const dataOffset = 8 + headerSize;
-    const jsonBuf = Buffer.alloc(jsonLen);
-    if (fs.readSync(fd, jsonBuf, 0, jsonLen, 16) < jsonLen) return null;
-    const meta = JSON.parse(jsonBuf.toString('utf8'));
-    const pkgNode = meta?.files?.['package.json'];
-    if (!pkgNode || !Number.isFinite(Number(pkgNode.size)) || Number(pkgNode.size) <= 0) {
-      return null;
+    fd = fs.openSync(exePath, 'r');
+    const head = Buffer.alloc(8192);
+    const headRead = fs.readSync(fd, head, 0, head.length, 0);
+    if (headRead < 0x40 || head.readUInt16LE(0) !== 0x5a4d) return null;
+
+    const peOff = head.readUInt32LE(0x3c);
+    if (peOff < 0 || peOff + 24 > headRead) return null;
+    if (head.readUInt32LE(peOff) !== 0x00004550) return null;
+
+    const numSections = head.readUInt16LE(peOff + 6);
+    const optHeaderSize = head.readUInt16LE(peOff + 20);
+    if (!numSections || numSections > 256) return null;
+
+    const secStart = peOff + 24 + optHeaderSize;
+    const secTableSize = numSections * 40;
+    let secBuf = null;
+    if (secStart + secTableSize <= headRead) {
+      secBuf = head.subarray(secStart, secStart + secTableSize);
+    } else {
+      secBuf = Buffer.alloc(secTableSize);
+      if (fs.readSync(fd, secBuf, 0, secTableSize, secStart) < secTableSize) return null;
     }
-    const size = Number(pkgNode.size);
-    if (size > 1024 * 1024) return null;
-    const offset = dataOffset + Number(pkgNode.offset || 0);
-    const pkgBuf = Buffer.alloc(size);
-    if (fs.readSync(fd, pkgBuf, 0, size, offset) < size) return null;
-    const parsed = JSON.parse(pkgBuf.toString('utf8'));
-    return {
-      name: String(parsed?.name || ''),
-      productName: String(parsed?.productName || ''),
-      version: String(parsed?.version || '').trim()
-    };
+
+    let rsrcRawSize = 0;
+    let rsrcRawPtr = 0;
+    for (let i = 0; i < numSections; i += 1) {
+      const o = i * 40;
+      const name = secBuf.subarray(o, o + 8).toString('ascii').replace(/\0+$/, '');
+      if (name === '.rsrc') {
+        rsrcRawSize = secBuf.readUInt32LE(o + 16);
+        rsrcRawPtr = secBuf.readUInt32LE(o + 20);
+        break;
+      }
+    }
+    if (!rsrcRawSize || !rsrcRawPtr) return null;
+
+    const readLen = Math.min(rsrcRawSize, 2 * 1024 * 1024);
+    const rsrcBuf = Buffer.alloc(readLen);
+    const actualRead = fs.readSync(fd, rsrcBuf, 0, readLen, rsrcRawPtr);
+    if (actualRead < 52) return null;
+
+    const sig = Buffer.from([0xbd, 0x04, 0xef, 0xfe]);
+    let searchFrom = 0;
+    while (searchFrom < actualRead) {
+      const idx = rsrcBuf.indexOf(sig, searchFrom);
+      if (idx < 0 || idx + 24 > actualRead) break;
+      if (rsrcBuf.readUInt32LE(idx + 4) === 0x00010000) {
+        const fileVer = formatQuadVersion(rsrcBuf.readUInt32LE(idx + 8), rsrcBuf.readUInt32LE(idx + 12));
+        const prodVer = formatQuadVersion(rsrcBuf.readUInt32LE(idx + 16), rsrcBuf.readUInt32LE(idx + 20));
+        const version = fileVer || prodVer;
+        if (version) {
+          return {
+            name: 'antigravity',
+            productName: 'Antigravity',
+            version
+          };
+        }
+      }
+      searchFrom = idx + 4;
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -74,7 +120,64 @@ export function readAsarPackageJson(asarPath) {
 }
 
 /**
- * Locate local Antigravity installation directory, app.asar, language_server binary, and version.
+ * Read version metadata from a macOS Info.plist file.
+ */
+export function readMacInfoPlistVersion(plistPath) {
+  if (!plistPath || !fs.existsSync(plistPath)) return null;
+  try {
+    const xml = fs.readFileSync(plistPath, 'utf8');
+    const getKey = (key) => {
+      const m = xml.match(new RegExp(`<key>\\s*${key}\\s*</key>\\s*<string>([^<]+)</string>`, 'i'));
+      return m ? m[1].trim() : '';
+    };
+    const version = getKey('CFBundleShortVersionString') || getKey('CFBundleVersion');
+    if (!version) return null;
+    const productName = getKey('CFBundleDisplayName') || getKey('CFBundleName') || 'Antigravity';
+    return {
+      name: 'antigravity',
+      productName,
+      version
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read version metadata from a plain JSON manifest (package.json / product.json).
+ */
+export function readPlainJsonVersion(jsonPath) {
+  if (!jsonPath || !fs.existsSync(jsonPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    const version = String(parsed?.version || '').trim();
+    if (!version) return null;
+    return {
+      name: String(parsed?.name || 'antigravity'),
+      productName: String(parsed?.productName || parsed?.name || 'Antigravity'),
+      version
+    };
+  } catch {
+    return null;
+  }
+}
+
+function findLanguageServerBinary(dir) {
+  const binName = process.platform === 'win32' ? 'language_server.exe' : 'language_server';
+  const candidates = [
+    path.join(dir, 'resources', 'bin', binName),
+    path.join(dir, 'Resources', 'bin', binName),
+    path.join(dir, 'resources', 'app', 'bin', binName),
+    path.join(dir, 'Resources', 'app', 'bin', binName)
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
+/**
+ * Locate local Antigravity installation directory, binary paths, and version without touching ASAR archives.
  */
 export function detectAntigravityInstallation({ installDirs } = {}) {
   const candidates = Array.isArray(installDirs) && installDirs.length > 0
@@ -82,23 +185,47 @@ export function detectAntigravityInstallation({ installDirs } = {}) {
     : resolveAntigravityInstallDirs();
 
   for (const dir of candidates) {
-    if (!dir) continue;
-    for (const resSub of ['resources', 'Resources']) {
-      const asarPath = path.join(dir, resSub, 'app.asar');
-      if (!fs.existsSync(asarPath)) continue;
-      const pkg = readAsarPackageJson(asarPath);
-      const binName = process.platform === 'win32' ? 'language_server.exe' : 'language_server';
-      const lsCandidate = path.join(dir, resSub, 'bin', binName);
-      const lsAlt = path.join(dir, resSub, 'app', 'bin', binName);
-      const languageServerPath = fs.existsSync(lsCandidate)
-        ? lsCandidate
-        : fs.existsSync(lsAlt)
-          ? lsAlt
-          : '';
+    if (!dir || !fs.existsSync(dir)) continue;
+
+    const languageServerPath = findLanguageServerBinary(dir);
+
+    let executablePath = '';
+    let pkg = null;
+
+    for (const exeName of ['Antigravity.exe', 'Antigravity - Insiders.exe']) {
+      const exeCandidate = path.join(dir, exeName);
+      if (!fs.existsSync(exeCandidate)) continue;
+      executablePath = exeCandidate;
+      pkg = readPeExecutableVersion(exeCandidate);
+      if (pkg?.version) break;
+    }
+
+    if (!pkg?.version) {
+      const plistCandidate = path.join(dir, 'Info.plist');
+      if (fs.existsSync(plistCandidate)) {
+        pkg = readMacInfoPlistVersion(plistCandidate);
+      }
+    }
+
+    if (!pkg?.version) {
+      const jsonCandidates = [
+        path.join(dir, 'resources', 'app', 'package.json'),
+        path.join(dir, 'Resources', 'app', 'package.json'),
+        path.join(dir, 'resources', 'product.json'),
+        path.join(dir, 'Resources', 'product.json'),
+        path.join(dir, 'package.json')
+      ];
+      for (const jsonCandidate of jsonCandidates) {
+        pkg = readPlainJsonVersion(jsonCandidate);
+        if (pkg?.version) break;
+      }
+    }
+
+    if (pkg?.version || languageServerPath) {
       return {
         found: true,
         installDir: dir,
-        asarPath,
+        executablePath,
         languageServerPath,
         version: pkg?.version || '',
         productName: pkg?.productName || pkg?.name || 'Antigravity'
@@ -109,7 +236,7 @@ export function detectAntigravityInstallation({ installDirs } = {}) {
   return {
     found: false,
     installDir: '',
-    asarPath: '',
+    executablePath: '',
     languageServerPath: '',
     version: '',
     productName: ''
@@ -347,11 +474,13 @@ export async function runCompatibilityCheck({
   }
 
   const hasBlocking = issues.some((i) => i.severity === 'blocking');
+  const antigravityVersion =
+    install.version || String(runtime?.antigravityVersion || '').trim() || '';
   return {
     ok: true,
     healthy: !hasBlocking,
     mode: deep ? 'deep' : 'light',
-    antigravityVersion: install.version || '',
+    antigravityVersion,
     installFound: install.found,
     checkedAt,
     issues,

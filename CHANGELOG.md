@@ -5,6 +5,32 @@ All notable changes to **agy-notify** are documented in this file.
 
 ---
 
+## [1.1.1] - 2026-12-15
+
+### 中文更新说明
+
+#### 修复与改进
+- **Windows 独立音轨改用 Media Foundation 解码原声 MP3**：
+  - [src/notifiers/win32-toast-host.cs](src/notifiers/win32-toast-host.cs) 移除会触发 MCI `rc=277` 错误的 `mciSendStringW`，改用 Windows Media Foundation（`mfplat.dll` / `mfreadwrite.dll`）将 Antigravity 原生 MP3 解码为 16-bit PCM WAV 并按文件时间戳与大小做内存缓存，彻底修复未连接 CDP / 独立播音模式下误回退为合成双音提示音的问题。
+  - `HandlePlaySound` 改为在解码与回退状态确认后再返回 `sound_played`，真实上报 `mode`（`cached_mp3` / `cached_wav` / `synth_wav`）、`fallbackReason` 及采样率/声道数信息；[src/notifiers/win32-toast-client.mjs](src/notifiers/win32-toast-client.mjs) 新增 `dryRun` 透传用于静默校验。
+- **自动同步本机 `language_server` 内嵌原声缓存**：
+  - [src/core/compat.mjs](src/core/compat.mjs) 新增 `extractEmbeddedSoundFiles`，[src/daemon/cdp-bridge.mjs](src/daemon/cdp-bridge.mjs) 新增 `syncEmbeddedSoundCache`，在守护进程启动、首次独立播音缺失缓存及 Antigravity 版本更新时自动提取并更新 `antigravityActionRequired.mp3` 与 `antigravityCascadeDone.mp3`，并在 `TOAST_SHOWN` 日志与返回值中透传 `soundMode` / `soundFallbackReason`。
+- **测试与工程规范**：
+  - 补充 [test/compat.test.mjs](test/compat.test.mjs)、[test/bridge.test.mjs](test/bridge.test.mjs) 与 [test/notifiers.test.mjs](test/notifiers.test.mjs) 静默 Media Foundation 解码测试，新增仓库根目录 [AGENTS.md](AGENTS.md) 固化 AGY Market 合规检查规范。
+
+### English
+
+#### Fixed & Improved
+- **Windows Independent Audio Upgraded to Media Foundation MP3 Decoding**:
+  - Replaced `mciSendStringW` (which failed with MCI `rc=277` on Antigravity's MP3 headers) in [src/notifiers/win32-toast-host.cs](src/notifiers/win32-toast-host.cs) with Windows Media Foundation (`mfplat.dll` / `mfreadwrite.dll`) decoding to 16-bit PCM WAV plus an in-memory cache keyed by file timestamp and size, eliminating unintended fallback to synthetic dual-tone chimes when CDP is disconnected.
+  - `HandlePlaySound` now resolves decode/fallback status before emitting `sound_played`, accurately reporting `mode` (`cached_mp3` / `cached_wav` / `synth_wav`), `fallbackReason`, and decoded audio format metadata; [src/notifiers/win32-toast-client.mjs](src/notifiers/win32-toast-client.mjs) adds `dryRun` support for silent verification.
+- **Automatic Embedded Sound Cache Sync**:
+  - Added `extractEmbeddedSoundFiles` in [src/core/compat.mjs](src/core/compat.mjs) and `syncEmbeddedSoundCache` in [src/daemon/cdp-bridge.mjs](src/daemon/cdp-bridge.mjs) to automatically extract and keep `antigravityActionRequired.mp3` and `antigravityCascadeDone.mp3` synced from local `language_server` on daemon startup, lazy fallback, and Antigravity updates, surfacing `soundMode` / `soundFallbackReason` in `TOAST_SHOWN` logs and bridge responses.
+- **Tests & Workspace Policy**:
+  - Added unit and silent `dryRun` Media Foundation decode tests in [test/compat.test.mjs](test/compat.test.mjs), [test/bridge.test.mjs](test/bridge.test.mjs), and [test/notifiers.test.mjs](test/notifiers.test.mjs), and added workspace [AGENTS.md](AGENTS.md) codifying mandatory AGY Market compliance checks.
+
+---
+
 ## [1.1.0] - 2026-12-11
 
 ### 中文更新说明

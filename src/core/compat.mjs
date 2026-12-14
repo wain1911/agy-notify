@@ -10,6 +10,11 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { resolveAntigravityInstallDirs } from '../shared/paths.mjs';
 
+export const EMBEDDED_SOUND_FILES = [
+  'antigravityActionRequired.mp3',
+  'antigravityCascadeDone.mp3'
+];
+
 export const CRITICAL_STATIC_MARKERS = [
   'inline-permission-card',
   'inline-permission-scope-',
@@ -244,39 +249,20 @@ export function detectAntigravityInstallation({ installDirs } = {}) {
 }
 
 /**
- * Inspect language_server's embedded frontend ZIP (`main.js`) for critical/advisory markers.
- * Gracefully degrades when the binary is absent or uses a different packaging layout.
+ * Extract specific named entries from language_server's embedded frontend ZIP bundle.
  */
-export async function inspectLanguageServerBundle(languageServerPath) {
-  const checkedAt = Date.now();
+async function readEmbeddedZipEntries(languageServerPath, wantedNames = []) {
   if (!languageServerPath || !fs.existsSync(languageServerPath)) {
-    return {
-      ok: true,
-      supported: false,
-      degraded: true,
-      reason: 'embedded_bundle_not_found',
-      missingCritical: [],
-      missingAdvisory: [],
-      scopeEnumValid: true,
-      checkedAt
-    };
+    return { supported: false, reason: 'embedded_bundle_not_found', entries: {} };
   }
 
   try {
+    const wanted = new Set(Array.isArray(wantedNames) ? wantedNames : []);
     const buf = await fs.promises.readFile(languageServerPath);
     const eocdSig = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
     const eocd = buf.lastIndexOf(eocdSig);
     if (eocd < 0 || eocd + 22 > buf.length) {
-      return {
-        ok: true,
-        supported: false,
-        degraded: true,
-        reason: 'embedded_bundle_not_found',
-        missingCritical: [],
-        missingAdvisory: [],
-        scopeEnumValid: true,
-        checkedAt
-      };
+      return { supported: false, reason: 'embedded_bundle_not_found', entries: {} };
     }
 
     const cdSize = buf.readUInt32LE(eocd + 12);
@@ -284,20 +270,11 @@ export async function inspectLanguageServerBundle(languageServerPath) {
     const cdPos = eocd - cdSize;
     const zipBase = cdPos - cdOffsetInZip;
     if (cdPos < 0 || zipBase < 0) {
-      return {
-        ok: true,
-        supported: false,
-        degraded: true,
-        reason: 'embedded_bundle_not_found',
-        missingCritical: [],
-        missingAdvisory: [],
-        scopeEnumValid: true,
-        checkedAt
-      };
+      return { supported: false, reason: 'embedded_bundle_not_found', entries: {} };
     }
 
     let p = cdPos;
-    let mainEntry = null;
+    const matched = [];
     while (p + 46 <= eocd && buf[p] === 0x50 && buf[p + 1] === 0x4b && buf[p + 2] === 0x01 && buf[p + 3] === 0x02) {
       const method = buf.readUInt16LE(p + 10);
       const compSize = buf.readUInt32LE(p + 20);
@@ -306,44 +283,88 @@ export async function inspectLanguageServerBundle(languageServerPath) {
       const commentLen = buf.readUInt16LE(p + 32);
       const localOff = buf.readUInt32LE(p + 42);
       const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8');
-      if (name === 'main.js') {
-        mainEntry = { method, compSize, localOff };
-        break;
+      if (wanted.has(name)) {
+        matched.push({ name, method, compSize, localOff });
+        if (matched.length === wanted.size) break;
       }
       p += 46 + nameLen + extraLen + commentLen;
     }
 
-    if (!mainEntry) {
-      return {
-        ok: true,
-        supported: false,
-        degraded: true,
-        reason: 'embedded_bundle_not_found',
-        missingCritical: [],
-        missingAdvisory: [],
-        scopeEnumValid: true,
-        checkedAt
-      };
+    const entries = {};
+    for (const item of matched) {
+      const lh = zipBase + item.localOff;
+      if (lh < 0 || lh + 30 > buf.length) continue;
+      const nLen = buf.readUInt16LE(lh + 26);
+      const xLen = buf.readUInt16LE(lh + 28);
+      const start = lh + 30 + nLen + xLen;
+      if (start < 0 || start + item.compSize > buf.length) continue;
+      const raw = buf.subarray(start, start + item.compSize);
+      entries[item.name] = item.method === 0 ? Buffer.from(raw) : zlib.inflateRawSync(raw);
     }
 
-    const lh = zipBase + mainEntry.localOff;
-    if (lh < 0 || lh + 30 > buf.length) {
-      return {
-        ok: true,
-        supported: false,
-        degraded: true,
-        reason: 'embedded_bundle_not_found',
-        missingCritical: [],
-        missingAdvisory: [],
-        scopeEnumValid: true,
-        checkedAt
-      };
+    return { supported: true, reason: '', entries };
+  } catch (err) {
+    return {
+      supported: false,
+      reason: err?.message || 'bundle_inspect_failed',
+      entries: {}
+    };
+  }
+}
+
+/**
+ * Extract built-in notification MP3 assets from language_server's embedded frontend ZIP.
+ */
+export async function extractEmbeddedSoundFiles(
+  languageServerPath,
+  { names = EMBEDDED_SOUND_FILES, maxBytes = 512 * 1024 } = {}
+) {
+  const res = await readEmbeddedZipEntries(languageServerPath, names);
+  if (!res.supported) {
+    return {
+      ok: true,
+      supported: false,
+      reason: res.reason || 'embedded_bundle_not_found',
+      files: {}
+    };
+  }
+
+  const files = {};
+  for (const name of names) {
+    const data = res.entries[name];
+    if (Buffer.isBuffer(data) && data.length > 0 && data.length <= maxBytes) {
+      files[name] = data;
     }
-    const nLen = buf.readUInt16LE(lh + 26);
-    const xLen = buf.readUInt16LE(lh + 28);
-    const start = lh + 30 + nLen + xLen;
-    const raw = buf.subarray(start, start + mainEntry.compSize);
-    const txt = (mainEntry.method === 0 ? raw : zlib.inflateRawSync(raw)).toString('utf8');
+  }
+  return {
+    ok: true,
+    supported: true,
+    files
+  };
+}
+
+/**
+ * Inspect language_server's embedded frontend ZIP (`main.js`) for critical/advisory markers.
+ * Gracefully degrades when the binary is absent or uses a different packaging layout.
+ */
+export async function inspectLanguageServerBundle(languageServerPath) {
+  const checkedAt = Date.now();
+  const res = await readEmbeddedZipEntries(languageServerPath, ['main.js']);
+  if (!res.supported || !res.entries['main.js']) {
+    return {
+      ok: true,
+      supported: false,
+      degraded: true,
+      reason: res.reason || 'embedded_bundle_not_found',
+      missingCritical: [],
+      missingAdvisory: [],
+      scopeEnumValid: true,
+      checkedAt
+    };
+  }
+
+  try {
+    const txt = res.entries['main.js'].toString('utf8');
 
     const missingCritical = CRITICAL_STATIC_MARKERS.filter((m) => !txt.includes(m));
     const missingAdvisory = ADVISORY_STATIC_MARKERS.filter((m) => !txt.includes(m));

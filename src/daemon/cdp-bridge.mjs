@@ -28,7 +28,12 @@ import {
   evaluateNotification,
   shouldDeferLocalPopupToBuiltin
 } from '../core/engine.mjs';
-import { detectAntigravityInstallation, runCompatibilityCheck } from '../core/compat.mjs';
+import {
+  EMBEDDED_SOUND_FILES,
+  detectAntigravityInstallation,
+  extractEmbeddedSoundFiles,
+  runCompatibilityCheck
+} from '../core/compat.mjs';
 import {
   applyPluginUpdate,
   checkLatestRelease,
@@ -300,12 +305,99 @@ function saveCachedSound(dataDir, { soundFile = '', base64 = '' } = {}) {
 }
 
 /**
+ * Sync Antigravity's built-in notification MP3s from local language_server bundle into sounds cache.
+ */
+export async function syncEmbeddedSoundCache(
+  dataDir,
+  { installDirs = null, force = false } = {}
+) {
+  const soundsDir = resolveSoundsDir(dataDir);
+  if (!force) {
+    const allCached = EMBEDDED_SOUND_FILES.every((name) => {
+      const p = path.join(soundsDir, name);
+      try {
+        return fs.existsSync(p) && fs.statSync(p).size > 0;
+      } catch {
+        return false;
+      }
+    });
+    if (allCached) {
+      return {
+        ok: true,
+        skipped: true,
+        updated: [],
+        total: EMBEDDED_SOUND_FILES.length
+      };
+    }
+  }
+
+  const install = detectAntigravityInstallation({ installDirs });
+  if (!install.languageServerPath) {
+    return {
+      ok: false,
+      reason: 'language_server_not_found',
+      updated: []
+    };
+  }
+
+  const extracted = await extractEmbeddedSoundFiles(install.languageServerPath);
+  if (!extracted.supported) {
+    return {
+      ok: false,
+      reason: extracted.reason || 'embedded_bundle_not_found',
+      updated: []
+    };
+  }
+
+  const entries = Object.entries(extracted.files || {});
+  if (entries.length === 0) {
+    return {
+      ok: false,
+      reason: 'embedded_sounds_missing',
+      updated: []
+    };
+  }
+
+  fs.mkdirSync(soundsDir, { recursive: true });
+  const updated = [];
+  for (const [fileName, buf] of entries) {
+    const target = path.join(soundsDir, fileName);
+    let unchanged = false;
+    if (!force && fs.existsSync(target)) {
+      try {
+        const existing = fs.readFileSync(target);
+        if (existing.equals(buf)) {
+          unchanged = true;
+        }
+      } catch {
+        unchanged = false;
+      }
+    }
+    if (unchanged) continue;
+
+    const tmp = `${target}.tmp_${process.pid}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, target);
+    updated.push(fileName);
+  }
+
+  return {
+    ok: true,
+    skipped: false,
+    updated,
+    total: entries.length,
+    version: install.version || ''
+  };
+}
+
+/**
  * Create the core notification orchestration server (testable independently of CDP).
  */
 export function createBridgeServer({
   dataDir = DATA_DIR,
   pluginDir = path.resolve(__dirname, '..'),
   antigravityInstallDirs = null,
+  autoSyncEmbeddedSounds = false,
   token = crypto.randomBytes(24).toString('hex'),
   getCdpSessions = () => [],
   toastHost = null,
@@ -326,6 +418,7 @@ export function createBridgeServer({
   let cachedConfig = loadConfig(dataDir);
   let updateCheckInFlight = false;
   let updateApplyInFlight = false;
+  let embeddedSoundSyncAttempted = false;
 
   function createActionNonce(meta = {}) {
     const now = Date.now();
@@ -416,18 +509,31 @@ export function createBridgeServer({
         }
       }
 
+      let soundMode = '';
+      let soundFallbackReason = '';
       if (
         !payload.silent &&
         soundOutcome !== 'antigravity_audio' &&
         typeof toastHost.playSound === 'function'
       ) {
         try {
+          let cachedSoundPath = resolveCachedSoundPath(dataDir, payload.category);
+          if (!cachedSoundPath && autoSyncEmbeddedSounds && !embeddedSoundSyncAttempted) {
+            embeddedSoundSyncAttempted = true;
+            await syncEmbeddedSoundCache(dataDir, {
+              installDirs: antigravityInstallDirs,
+              force: false
+            }).catch(() => {});
+            cachedSoundPath = resolveCachedSoundPath(dataDir, payload.category);
+          }
           const playRes = await toastHost.playSound({
-            filePath: resolveCachedSoundPath(dataDir, payload.category),
+            filePath: cachedSoundPath,
             category: payload.category
           });
           if (playRes?.ok) {
             soundOutcome = 'independent_audio';
+            soundMode = playRes.mode || '';
+            soundFallbackReason = playRes.fallbackReason || '';
           }
         } catch {
           // Fall back to WinRT toast audio if independent playback fails
@@ -499,13 +605,17 @@ export function createBridgeServer({
             tag: payload.tag,
             aumid: toastRes.aumid || '',
             expireSeconds,
-            sound: soundOutcome
+            sound: soundOutcome,
+            ...(soundMode ? { soundMode } : {}),
+            ...(soundFallbackReason ? { soundFallbackReason } : {})
           }
         });
         return {
           ok: true,
           transport: useInteractive ? 'win32_interactive' : 'win32_foreground_toast',
           sound: soundOutcome,
+          ...(soundMode ? { soundMode } : {}),
+          ...(soundFallbackReason ? { soundFallbackReason } : {}),
           ...(soundFile ? { soundFile } : {})
         };
       }
@@ -1206,6 +1316,13 @@ export function createBridgeServer({
       );
       const effectiveDeep = Boolean(deep || agChanged);
 
+      if ((agChanged || trigger === 'ag_version_change') && autoSyncEmbeddedSounds) {
+        await syncEmbeddedSoundCache(dataDir, {
+          installDirs: antigravityInstallDirs,
+          force: true
+        }).catch(() => {});
+      }
+
       const compat = await runCompatibilityCheck({
         installDirs: antigravityInstallDirs,
         cdpSessions: getCdpSessions(),
@@ -1551,6 +1668,7 @@ async function runDaemon() {
   bridgeRef = createBridgeServer({
     dataDir: DATA_DIR,
     pluginDir: path.resolve(__dirname, '..'),
+    autoSyncEmbeddedSounds: true,
     token,
     toastHost,
     onLog: (entry) => writeLog(entry, DATA_DIR),
@@ -1596,6 +1714,17 @@ async function runDaemon() {
       unmuteMaster: false
     }).catch(() => {});
   }
+
+  void syncEmbeddedSoundCache(DATA_DIR)
+    .then((res) => {
+      if (res?.ok && Array.isArray(res.updated) && res.updated.length > 0) {
+        appendLog('INFO', `Synced ${res.updated.length} embedded sound(s) to cache`, {
+          code: 'SOUND_CACHE_SYNCED',
+          details: res
+        });
+      }
+    })
+    .catch(() => {});
 
   let syncInFlight = false;
   async function syncCdpTargets() {

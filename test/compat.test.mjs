@@ -6,7 +6,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {
   CRITICAL_STATIC_MARKERS,
+  EMBEDDED_SOUND_FILES,
   detectAntigravityInstallation,
+  extractEmbeddedSoundFiles,
   inspectLanguageServerBundle,
   readMacInfoPlistVersion,
   readPeExecutableVersion,
@@ -80,6 +82,52 @@ function buildSyntheticEmbeddedZipBinary(mainJsText) {
   eocd.writeUInt32LE(cdOffsetInZip, 16);
 
   return Buffer.concat([prefixPad, localHeader, nameBuf, compBuf, cdHeader, nameBuf, eocd]);
+}
+
+function buildMultiEntryEmbeddedZipBinary(entriesMap) {
+  const prefixPad = Buffer.from('ELF_OR_PE_PREFIX_BYTES');
+  const localParts = [];
+  const cdParts = [];
+  let offsetInZip = 0;
+  const entries = Object.entries(entriesMap);
+
+  for (const [name, content] of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+    const compBuf = zlib.deflateRawSync(rawBuf);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt32LE(compBuf.length, 18);
+    localHeader.writeUInt32LE(rawBuf.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+
+    const cdHeader = Buffer.alloc(46);
+    cdHeader.writeUInt32LE(0x02014b50, 0);
+    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(8, 10);
+    cdHeader.writeUInt32LE(compBuf.length, 20);
+    cdHeader.writeUInt32LE(rawBuf.length, 24);
+    cdHeader.writeUInt16LE(nameBuf.length, 28);
+    cdHeader.writeUInt32LE(offsetInZip, 42);
+
+    localParts.push(localHeader, nameBuf, compBuf);
+    cdParts.push(cdHeader, nameBuf);
+    offsetInZip += localHeader.length + nameBuf.length + compBuf.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offsetInZip, 16);
+
+  return Buffer.concat([prefixPad, ...localParts, cdBuf, eocd]);
 }
 
 test('readPeExecutableVersion and detectAntigravityInstallation parse synthetic PE executable', () => {
@@ -247,6 +295,40 @@ test('runCompatibilityCheck combines runtime probe and deep static inspection', 
     assert.ok(codes.includes('runtime_csrf_missing'));
     assert.ok(codes.includes('runtime_trajectories_rpc_failed'));
     assert.ok(codes.includes('runtime_chat_input_missing'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('extractEmbeddedSoundFiles extracts MP3 entries, enforces maxBytes, and degrades cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-compat-sounds-'));
+  try {
+    const binPath = path.join(tmpDir, 'language_server.exe');
+    const actionBuf = Buffer.from('ID3-action-required-mp3-payload');
+    const doneBuf = Buffer.from('ID3-cascade-done-mp3-payload-longer');
+    fs.writeFileSync(
+      binPath,
+      buildMultiEntryEmbeddedZipBinary({
+        'main.js': 'console.log("ok");',
+        'antigravityActionRequired.mp3': actionBuf,
+        'antigravityCascadeDone.mp3': doneBuf
+      })
+    );
+
+    const okRes = await extractEmbeddedSoundFiles(binPath);
+    assert.equal(okRes.supported, true);
+    assert.deepEqual(Object.keys(okRes.files).sort(), [...EMBEDDED_SOUND_FILES].sort());
+    assert.ok(okRes.files['antigravityActionRequired.mp3'].equals(actionBuf));
+    assert.ok(okRes.files['antigravityCascadeDone.mp3'].equals(doneBuf));
+
+    const cappedRes = await extractEmbeddedSoundFiles(binPath, { maxBytes: actionBuf.length });
+    assert.equal(cappedRes.supported, true);
+    assert.ok(cappedRes.files['antigravityActionRequired.mp3']);
+    assert.equal(cappedRes.files['antigravityCascadeDone.mp3'], undefined);
+
+    const missingRes = await extractEmbeddedSoundFiles(path.join(tmpDir, 'missing.exe'));
+    assert.equal(missingRes.supported, false);
+    assert.deepEqual(missingRes.files, {});
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

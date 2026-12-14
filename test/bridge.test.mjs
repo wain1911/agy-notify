@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { saveConfig } from '../src/shared/config.mjs';
-import { createBridgeServer } from '../src/daemon/cdp-bridge.mjs';
+import { createBridgeServer, syncEmbeddedSoundCache } from '../src/daemon/cdp-bridge.mjs';
 
 test('createBridgeServer handles /health, auth, /event, /dismiss, and /test-local', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-bridge-'));
@@ -607,6 +608,136 @@ test('createBridgeServer handles /update-status and /check-updates with deduplic
     }).then((r) => r.json());
     assert.equal(check2.release.latestVersion, '1.0.4');
     assert.equal(sentAlerts.length, 1);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function buildEmbeddedSoundsBinary(entriesMap) {
+  const prefixPad = Buffer.from('PE_STUB_PREFIX');
+  const localParts = [];
+  const cdParts = [];
+  let offsetInZip = 0;
+  const entries = Object.entries(entriesMap);
+
+  for (const [name, content] of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+    const compBuf = zlib.deflateRawSync(rawBuf);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt32LE(compBuf.length, 18);
+    localHeader.writeUInt32LE(rawBuf.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+
+    const cdHeader = Buffer.alloc(46);
+    cdHeader.writeUInt32LE(0x02014b50, 0);
+    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(8, 10);
+    cdHeader.writeUInt32LE(compBuf.length, 20);
+    cdHeader.writeUInt32LE(rawBuf.length, 24);
+    cdHeader.writeUInt16LE(nameBuf.length, 28);
+    cdHeader.writeUInt32LE(offsetInZip, 42);
+
+    localParts.push(localHeader, nameBuf, compBuf);
+    cdParts.push(cdHeader, nameBuf);
+    offsetInZip += localHeader.length + nameBuf.length + compBuf.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offsetInZip, 16);
+  return Buffer.concat([prefixPad, ...localParts, cdBuf, eocd]);
+}
+
+test('syncEmbeddedSoundCache lazily extracts sounds on fallback notification and surfaces soundMode/soundFallbackReason', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-sync-sounds-'));
+  const installDir = path.join(tmpDir, 'antigravity-install');
+  const binDir = path.join(installDir, 'resources', 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const binName = process.platform === 'win32' ? 'language_server.exe' : 'language_server';
+  const actionBytes = Buffer.from('ID3-fake-action-required');
+  const doneBytes = Buffer.from('ID3-fake-cascade-done');
+  fs.writeFileSync(
+    path.join(binDir, binName),
+    buildEmbeddedSoundsBinary({
+      'antigravityActionRequired.mp3': actionBytes,
+      'antigravityCascadeDone.mp3': doneBytes
+    })
+  );
+
+  const dataDir = path.join(tmpDir, 'data');
+  saveConfig({ language: 'en', local: { quietPolicy: 'always', interactiveToast: true } }, dataDir);
+
+  const playCalls = [];
+  const logEntries = [];
+  const fakeToastHost = {
+    isAvailable: () => true,
+    show: async () => ({ ok: true, aumid: 'Antigravity.NotifyMe' }),
+    dismiss: async () => ({ ok: true }),
+    focus: async () => ({ ok: true }),
+    playSound: async (opts) => {
+      playCalls.push(opts);
+      return { ok: true, mode: 'cached_mp3' };
+    }
+  };
+
+  const { server, token } = createBridgeServer({
+    dataDir,
+    antigravityInstallDirs: [installDir],
+    autoSyncEmbeddedSounds: true,
+    token: 'tok-sync',
+    getCdpSessions: () => [],
+    toastHost: fakeToastHost,
+    onLog: (entry) => logEntries.push(entry),
+    osNotifiers: {
+      send: async () => ({ ok: true }),
+      dismiss: async () => ({ ok: true }),
+      getForeground: () => ({ isFocused: true, processName: 'Antigravity' }),
+      focusWindow: async () => ({ ok: true })
+    }
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const evRes = await fetch(`${base}/event`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-notify-token': token },
+      body: JSON.stringify({
+        category: 'reply_finished',
+        subtype: 'completed',
+        conversationId: 'conv-sync-1',
+        summary: 'Synced sound test'
+      })
+    }).then((r) => r.json());
+
+    assert.equal(evRes.ok, true);
+    assert.equal(evRes.localResult.sound, 'independent_audio');
+    assert.equal(evRes.localResult.soundMode, 'cached_mp3');
+    assert.equal(playCalls.length, 1);
+    assert.ok(playCalls[0].filePath.endsWith('antigravityCascadeDone.mp3'));
+    assert.ok(fs.readFileSync(playCalls[0].filePath).equals(doneBytes));
+
+    const toastLog = logEntries.find((e) => e.code === 'TOAST_SHOWN');
+    assert.ok(toastLog);
+    assert.equal(toastLog.details.soundMode, 'cached_mp3');
+
+    // Second sync with unchanged files should skip rewriting
+    const secondSync = await syncEmbeddedSoundCache(dataDir, { installDirs: [installDir], force: false });
+    assert.equal(secondSync.ok, true);
+    assert.equal(secondSync.skipped, true);
   } finally {
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

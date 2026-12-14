@@ -152,8 +152,127 @@ namespace AgyNotifyToastHost {
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
-    [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
-    private static extern int mciSendStringW(string command, StringBuilder buffer, int bufferSize, IntPtr hwndCallback);
+    private const uint MF_VERSION = 0x00020070;
+    private const uint MFSTARTUP_NOSOCKET = 1;
+    private const uint MF_SOURCE_READER_FIRST_AUDIO_STREAM = 0xFFFFFFFD;
+    private const uint MF_SOURCE_READERF_ENDOFSTREAM = 0x00000002;
+    private const int MAX_DECODED_PCM_BYTES = 16 * 1024 * 1024;
+    private const int MAX_DECODED_WAV_CACHE_ENTRIES = 8;
+
+    private static readonly Guid MF_MT_MAJOR_TYPE = new Guid("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
+    private static readonly Guid MF_MT_SUBTYPE = new Guid("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
+    private static readonly Guid MFMediaType_Audio = new Guid("73647561-0000-0010-8000-00aa00389b71");
+    private static readonly Guid MFAudioFormat_PCM = new Guid("00000001-0000-0010-8000-00aa00389b71");
+    private static readonly Guid MF_MT_AUDIO_NUM_CHANNELS = new Guid("37e48bf5-645e-4c5b-89de-ada9e29b696a");
+    private static readonly Guid MF_MT_AUDIO_SAMPLES_PER_SECOND = new Guid("5faeeae7-0290-4c31-9e8a-c534f68d9dba");
+    private static readonly Guid MF_MT_AUDIO_BITS_PER_SAMPLE = new Guid("f2deb57f-40fa-4764-aa33-ed4f2d1ff669");
+
+    [DllImport("mfplat.dll", ExactSpelling = true)]
+    private static extern int MFStartup(uint version, uint dwFlags);
+
+    [DllImport("mfplat.dll", ExactSpelling = true)]
+    private static extern int MFShutdown();
+
+    [DllImport("mfplat.dll", ExactSpelling = true)]
+    private static extern int MFCreateMediaType(out IMFMediaType ppMFType);
+
+    [DllImport("mfreadwrite.dll", ExactSpelling = true)]
+    private static extern int MFCreateSourceReaderFromURL(
+      [MarshalAs(UnmanagedType.LPWStr)] string pwszURL,
+      IntPtr pAttributes,
+      out IMFSourceReader ppSourceReader);
+
+    [ComImport, Guid("2cd2d921-c447-44a7-a13c-4adabfc247e3"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFAttributes {
+      [PreserveSig] int GetItem(ref Guid guidKey, IntPtr pValue);
+      [PreserveSig] int GetItemType(ref Guid guidKey, out int pType);
+      [PreserveSig] int CompareItem(ref Guid guidKey, IntPtr Value, out bool pbResult);
+      [PreserveSig] int Compare(IMFAttributes pTheirs, int MatchType, out bool pbResult);
+      [PreserveSig] int GetUINT32(ref Guid guidKey, out uint punValue);
+      [PreserveSig] int GetUINT64(ref Guid guidKey, out ulong punValue);
+      [PreserveSig] int GetDouble(ref Guid guidKey, out double pfValue);
+      [PreserveSig] int GetGUID(ref Guid guidKey, out Guid pguidValue);
+      [PreserveSig] int GetStringLength(ref Guid guidKey, out uint pcchLength);
+      [PreserveSig] int GetString(ref Guid guidKey, IntPtr pwszValue, uint cchBufSize, out uint pcchLength);
+      [PreserveSig] int GetAllocatedString(ref Guid guidKey, out IntPtr ppwszValue, out uint pcchLength);
+      [PreserveSig] int GetBlobSize(ref Guid guidKey, out uint pcbBlobSize);
+      [PreserveSig] int GetBlob(ref Guid guidKey, IntPtr pBuf, uint cbBufSize, out uint pcbBlobSize);
+      [PreserveSig] int GetAllocatedBlob(ref Guid guidKey, out IntPtr ppBuf, out uint pcbSize);
+      [PreserveSig] int GetUnknown(ref Guid guidKey, ref Guid riid, out IntPtr ppv);
+      [PreserveSig] int SetItem(ref Guid guidKey, IntPtr Value);
+      [PreserveSig] int DeleteItem(ref Guid guidKey);
+      [PreserveSig] int DeleteAllItems();
+      [PreserveSig] int SetUINT32(ref Guid guidKey, uint unValue);
+      [PreserveSig] int SetUINT64(ref Guid guidKey, ulong unValue);
+      [PreserveSig] int SetDouble(ref Guid guidKey, double fValue);
+      [PreserveSig] int SetGUID(ref Guid guidKey, ref Guid guidValue);
+    }
+
+    [ComImport, Guid("44ae0fa8-ea31-4109-8d2e-4cae4997c555"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFMediaType : IMFAttributes {
+      [PreserveSig] new int GetItem(ref Guid guidKey, IntPtr pValue);
+      [PreserveSig] new int GetItemType(ref Guid guidKey, out int pType);
+      [PreserveSig] new int CompareItem(ref Guid guidKey, IntPtr Value, out bool pbResult);
+      [PreserveSig] new int Compare(IMFAttributes pTheirs, int MatchType, out bool pbResult);
+      [PreserveSig] new int GetUINT32(ref Guid guidKey, out uint punValue);
+      [PreserveSig] new int GetUINT64(ref Guid guidKey, out ulong punValue);
+      [PreserveSig] new int GetDouble(ref Guid guidKey, out double pfValue);
+      [PreserveSig] new int GetGUID(ref Guid guidKey, out Guid pguidValue);
+      [PreserveSig] new int GetStringLength(ref Guid guidKey, out uint pcchLength);
+      [PreserveSig] new int GetString(ref Guid guidKey, IntPtr pwszValue, uint cchBufSize, out uint pcchLength);
+      [PreserveSig] new int GetAllocatedString(ref Guid guidKey, out IntPtr ppwszValue, out uint pcchLength);
+      [PreserveSig] new int GetBlobSize(ref Guid guidKey, out uint pcbBlobSize);
+      [PreserveSig] new int GetBlob(ref Guid guidKey, IntPtr pBuf, uint cbBufSize, out uint pcbBlobSize);
+      [PreserveSig] new int GetAllocatedBlob(ref Guid guidKey, out IntPtr ppBuf, out uint pcbSize);
+      [PreserveSig] new int GetUnknown(ref Guid guidKey, ref Guid riid, out IntPtr ppv);
+      [PreserveSig] new int SetItem(ref Guid guidKey, IntPtr Value);
+      [PreserveSig] new int DeleteItem(ref Guid guidKey);
+      [PreserveSig] new int DeleteAllItems();
+      [PreserveSig] new int SetUINT32(ref Guid guidKey, uint unValue);
+      [PreserveSig] new int SetUINT64(ref Guid guidKey, ulong unValue);
+      [PreserveSig] new int SetDouble(ref Guid guidKey, double fValue);
+      [PreserveSig] new int SetGUID(ref Guid guidKey, ref Guid guidValue);
+    }
+
+    [ComImport, Guid("045fa593-8799-42b8-bc8d-8968c6453507"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFMediaBuffer {
+      [PreserveSig] int Lock(out IntPtr ppbBuffer, out uint pcbMaxLength, out uint pcbCurrentLength);
+      [PreserveSig] int Unlock();
+      [PreserveSig] int GetCurrentLength(out uint pcbCurrentLength);
+      [PreserveSig] int SetCurrentLength(uint cbCurrentLength);
+      [PreserveSig] int GetMaxLength(out uint pcbMaxLength);
+    }
+
+    [ComImport, Guid("c40a00f2-b93a-4d80-ae8c-5a1c634f58e4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFSample {
+      // Inherits IMFAttributes (30 methods after IUnknown)
+      [PreserveSig] int _a1(); [PreserveSig] int _a2(); [PreserveSig] int _a3(); [PreserveSig] int _a4(); [PreserveSig] int _a5();
+      [PreserveSig] int _a6(); [PreserveSig] int _a7(); [PreserveSig] int _a8(); [PreserveSig] int _a9(); [PreserveSig] int _a10();
+      [PreserveSig] int _a11(); [PreserveSig] int _a12(); [PreserveSig] int _a13(); [PreserveSig] int _a14(); [PreserveSig] int _a15();
+      [PreserveSig] int _a16(); [PreserveSig] int _a17(); [PreserveSig] int _a18(); [PreserveSig] int _a19(); [PreserveSig] int _a20();
+      [PreserveSig] int _a21(); [PreserveSig] int _a22(); [PreserveSig] int _a23(); [PreserveSig] int _a24(); [PreserveSig] int _a25();
+      [PreserveSig] int _a26(); [PreserveSig] int _a27(); [PreserveSig] int _a28(); [PreserveSig] int _a29(); [PreserveSig] int _a30();
+      [PreserveSig] int GetSampleFlags(out uint pdwSampleFlags);
+      [PreserveSig] int SetSampleFlags(uint dwSampleFlags);
+      [PreserveSig] int GetSampleTime(out long phnsSampleTime);
+      [PreserveSig] int SetSampleTime(long hnsSampleTime);
+      [PreserveSig] int GetSampleDuration(out long phnsSampleDuration);
+      [PreserveSig] int SetSampleDuration(long hnsSampleDuration);
+      [PreserveSig] int GetBufferCount(out uint pdwBufferCount);
+      [PreserveSig] int GetBufferByIndex(uint dwIndex, out IMFMediaBuffer ppBuffer);
+      [PreserveSig] int ConvertToContiguousBuffer(out IMFMediaBuffer ppBuffer);
+    }
+
+    [ComImport, Guid("70ae66f2-c809-4e4f-8915-bdcb406b7993"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFSourceReader {
+      [PreserveSig] int GetStreamSelection(uint dwStreamIndex, out bool pfSelected);
+      [PreserveSig] int SetStreamSelection(uint dwStreamIndex, [MarshalAs(UnmanagedType.Bool)] bool fSelected);
+      [PreserveSig] int GetNativeMediaType(uint dwStreamIndex, uint dwMediaTypeIndex, out IMFMediaType ppMediaType);
+      [PreserveSig] int GetCurrentMediaType(uint dwStreamIndex, out IMFMediaType ppMediaType);
+      [PreserveSig] int SetCurrentMediaType(uint dwStreamIndex, IntPtr pdwReserved, IMFMediaType pMediaType);
+      [PreserveSig] int SetCurrentPosition(ref Guid guidTimeFormat, IntPtr varPosition);
+      [PreserveSig] int ReadSample(uint dwStreamIndex, uint dwControlFlags, out uint pdwActualStreamIndex, out uint pdwStreamFlags, out long pllTimestamp, out IMFSample ppSample);
+    }
 
     private const int CLSCTX_ALL = 23;
     private const int eRender = 0;
@@ -252,8 +371,17 @@ namespace AgyNotifyToastHost {
       [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
     }
 
+    private sealed class CachedDecodedAudio {
+      public byte[] WavBytes;
+      public uint SampleRate;
+      public uint Channels;
+      public int PcmBytes;
+    }
+
     private static readonly object SoundLock = new object();
-    private static int SoundPlaySeq = 0;
+    private static readonly object DecodedWavCacheLock = new object();
+    private static readonly Dictionary<string, CachedDecodedAudio> DecodedWavCache =
+      new Dictionary<string, CachedDecodedAudio>(StringComparer.OrdinalIgnoreCase);
 
     private static readonly object StdoutLock = new object();
     private static readonly ConcurrentDictionary<string, ToastNotification> ActiveToasts =
@@ -717,56 +845,284 @@ namespace AgyNotifyToastHost {
       return wav;
     }
 
+    private static byte[] BuildPcmWavBytes(byte[] pcmData, uint sampleRate, uint channels, uint bitsPerSample) {
+      int dataBytes = pcmData != null ? pcmData.Length : 0;
+      uint blockAlign = channels * (bitsPerSample / 8);
+      uint byteRate = sampleRate * blockAlign;
+      byte[] wav = new byte[44 + dataBytes];
+
+      Encoding.ASCII.GetBytes("RIFF").CopyTo(wav, 0);
+      BitConverter.GetBytes(36 + dataBytes).CopyTo(wav, 4);
+      Encoding.ASCII.GetBytes("WAVEfmt ").CopyTo(wav, 8);
+      BitConverter.GetBytes(16).CopyTo(wav, 16);
+      BitConverter.GetBytes((short)1).CopyTo(wav, 20);
+      BitConverter.GetBytes((short)channels).CopyTo(wav, 22);
+      BitConverter.GetBytes((int)sampleRate).CopyTo(wav, 24);
+      BitConverter.GetBytes((int)byteRate).CopyTo(wav, 28);
+      BitConverter.GetBytes((short)blockAlign).CopyTo(wav, 32);
+      BitConverter.GetBytes((short)bitsPerSample).CopyTo(wav, 34);
+      Encoding.ASCII.GetBytes("data").CopyTo(wav, 36);
+      BitConverter.GetBytes(dataBytes).CopyTo(wav, 40);
+      if (dataBytes > 0) {
+        Buffer.BlockCopy(pcmData, 0, wav, 44, dataBytes);
+      }
+      return wav;
+    }
+
+    private static byte[] DecodeAudioFileToWavBytes(
+      string filePath,
+      out uint sampleRate,
+      out uint channels,
+      out int pcmBytes,
+      out string error) {
+      sampleRate = 0;
+      channels = 0;
+      pcmBytes = 0;
+      error = "";
+
+      int startupHr = -1;
+      IMFSourceReader reader = null;
+      IMFMediaType partial = null;
+      IMFMediaType actual = null;
+      try {
+        startupHr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+        if (startupHr < 0) {
+          error = "mf_startup_0x" + startupHr.ToString("X8");
+          return null;
+        }
+
+        int hr = MFCreateSourceReaderFromURL(filePath, IntPtr.Zero, out reader);
+        if (hr < 0 || reader == null) {
+          error = "mf_open_0x" + hr.ToString("X8");
+          return null;
+        }
+
+        hr = MFCreateMediaType(out partial);
+        if (hr < 0 || partial == null) {
+          error = "mf_type_0x" + hr.ToString("X8");
+          return null;
+        }
+
+        Guid kMajor = MF_MT_MAJOR_TYPE;
+        Guid vAudio = MFMediaType_Audio;
+        Guid kSub = MF_MT_SUBTYPE;
+        Guid vPcm = MFAudioFormat_PCM;
+        Guid kBits = MF_MT_AUDIO_BITS_PER_SAMPLE;
+        partial.SetGUID(ref kMajor, ref vAudio);
+        partial.SetGUID(ref kSub, ref vPcm);
+        partial.SetUINT32(ref kBits, 16);
+
+        hr = reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, IntPtr.Zero, partial);
+        if (hr < 0) {
+          error = "mf_set_pcm_0x" + hr.ToString("X8");
+          return null;
+        }
+
+        hr = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, out actual);
+        if (hr < 0 || actual == null) {
+          error = "mf_get_type_0x" + hr.ToString("X8");
+          return null;
+        }
+
+        Guid kCh = MF_MT_AUDIO_NUM_CHANNELS;
+        Guid kSr = MF_MT_AUDIO_SAMPLES_PER_SECOND;
+        uint bits = 0;
+        actual.GetUINT32(ref kCh, out channels);
+        actual.GetUINT32(ref kSr, out sampleRate);
+        actual.GetUINT32(ref kBits, out bits);
+        if (channels == 0 || sampleRate == 0 || bits == 0) {
+          error = "mf_invalid_pcm_format";
+          return null;
+        }
+
+        using (var pcmStream = new MemoryStream()) {
+          while (true) {
+            uint actualIdx;
+            uint flags;
+            long ts;
+            IMFSample sample;
+            hr = reader.ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, out actualIdx, out flags, out ts, out sample);
+            if (hr < 0) {
+              error = "mf_read_0x" + hr.ToString("X8");
+              return null;
+            }
+            if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) {
+              if (sample != null) Marshal.ReleaseComObject(sample);
+              break;
+            }
+            if (sample != null) {
+              try {
+                IMFMediaBuffer mbuf;
+                if (sample.ConvertToContiguousBuffer(out mbuf) >= 0 && mbuf != null) {
+                  try {
+                    IntPtr ptr;
+                    uint maxLen;
+                    uint curLen;
+                    if (mbuf.Lock(out ptr, out maxLen, out curLen) >= 0) {
+                      try {
+                        if (curLen > 0) {
+                          if (pcmStream.Length + curLen > MAX_DECODED_PCM_BYTES) {
+                            error = "mf_pcm_too_large";
+                            return null;
+                          }
+                          byte[] chunk = new byte[curLen];
+                          Marshal.Copy(ptr, chunk, 0, (int)curLen);
+                          pcmStream.Write(chunk, 0, (int)curLen);
+                        }
+                      } finally {
+                        mbuf.Unlock();
+                      }
+                    }
+                  } finally {
+                    Marshal.ReleaseComObject(mbuf);
+                  }
+                }
+              } finally {
+                Marshal.ReleaseComObject(sample);
+              }
+            }
+          }
+
+          if (pcmStream.Length == 0) {
+            error = "mf_empty_pcm";
+            return null;
+          }
+          byte[] pcm = pcmStream.ToArray();
+          pcmBytes = pcm.Length;
+          return BuildPcmWavBytes(pcm, sampleRate, channels, bits);
+        }
+      } catch (Exception ex) {
+        error = "mf_exception_" + ex.GetType().Name;
+        return null;
+      } finally {
+        if (actual != null && Marshal.IsComObject(actual)) Marshal.ReleaseComObject(actual);
+        if (partial != null && Marshal.IsComObject(partial)) Marshal.ReleaseComObject(partial);
+        if (reader != null && Marshal.IsComObject(reader)) Marshal.ReleaseComObject(reader);
+        if (startupHr >= 0) {
+          try { MFShutdown(); } catch { }
+        }
+      }
+    }
+
+    private static bool GetOrDecodeWavBytes(string filePath, out CachedDecodedAudio cached, out string error) {
+      cached = null;
+      error = "";
+      try {
+        var info = new FileInfo(filePath);
+        if (!info.Exists || info.Length <= 0) {
+          error = "cache_missing";
+          return false;
+        }
+        string cacheKey = filePath + "|" + info.LastWriteTimeUtc.Ticks.ToString() + "|" + info.Length.ToString();
+        lock (DecodedWavCacheLock) {
+          if (DecodedWavCache.TryGetValue(cacheKey, out cached) && cached != null && cached.WavBytes != null) {
+            return true;
+          }
+        }
+
+        uint sampleRate;
+        uint channels;
+        int pcmBytes;
+        byte[] wavBytes = DecodeAudioFileToWavBytes(filePath, out sampleRate, out channels, out pcmBytes, out error);
+        if (wavBytes == null || wavBytes.Length == 0) {
+          return false;
+        }
+
+        cached = new CachedDecodedAudio {
+          WavBytes = wavBytes,
+          SampleRate = sampleRate,
+          Channels = channels,
+          PcmBytes = pcmBytes
+        };
+        lock (DecodedWavCacheLock) {
+          if (DecodedWavCache.Count >= MAX_DECODED_WAV_CACHE_ENTRIES) {
+            DecodedWavCache.Clear();
+          }
+          DecodedWavCache[cacheKey] = cached;
+        }
+        return true;
+      } catch (Exception ex) {
+        error = "decode_exception_" + ex.GetType().Name;
+        return false;
+      }
+    }
+
     private static void HandlePlaySound(Dictionary<string, object> msg) {
       string id = GetString(msg, "id", "");
       string filePath = GetString(msg, "filePath", "");
       string category = GetString(msg, "category", "reply_finished");
+      bool dryRun = GetBool(msg, "dryRun", false);
 
-      bool hasCachedFile = !string.IsNullOrEmpty(filePath) && File.Exists(filePath);
-      string mode = hasCachedFile
-        ? (filePath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ? "cached_wav" : "cached_mp3")
-        : "synth_wav";
+      byte[] wavToPlay = null;
+      string mode = "synth_wav";
+      string fallbackReason = "";
+      uint decodedSampleRate = 0;
+      uint decodedChannels = 0;
+      int decodedPcmBytes = 0;
 
-      var thread = new Thread(() => {
-        lock (SoundLock) {
+      if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath)) {
+        if (filePath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) {
           try {
-            if (hasCachedFile && !filePath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) {
-              string alias = "agySnd" + (++SoundPlaySeq);
-              string safePath = filePath.Replace("\"", "");
-              int rc = mciSendStringW("open \"" + safePath + "\" alias " + alias, null, 0, IntPtr.Zero);
-              if (rc == 0) {
-                try {
-                  mciSendStringW("play " + alias + " wait", null, 0, IntPtr.Zero);
-                } finally {
-                  mciSendStringW("close " + alias, null, 0, IntPtr.Zero);
-                }
-                return;
-              }
-            } else if (hasCachedFile) {
-              using (var sp = new SoundPlayer(filePath)) {
+            wavToPlay = File.ReadAllBytes(filePath);
+            mode = "cached_wav";
+          } catch {
+            wavToPlay = null;
+            fallbackReason = "wav_read_failed";
+          }
+        } else {
+          CachedDecodedAudio decoded;
+          string decodeError;
+          if (GetOrDecodeWavBytes(filePath, out decoded, out decodeError)) {
+            wavToPlay = decoded.WavBytes;
+            mode = "cached_mp3";
+            decodedSampleRate = decoded.SampleRate;
+            decodedChannels = decoded.Channels;
+            decodedPcmBytes = decoded.PcmBytes;
+          } else {
+            fallbackReason = string.IsNullOrEmpty(decodeError) ? "mp3_decode_failed" : decodeError;
+          }
+        }
+      } else {
+        fallbackReason = "cache_missing";
+      }
+
+      if (wavToPlay == null || wavToPlay.Length == 0) {
+        wavToPlay = GenerateFallbackChimeWav(category);
+        mode = "synth_wav";
+        if (string.IsNullOrEmpty(fallbackReason)) {
+          fallbackReason = "empty_audio_buffer";
+        }
+      }
+
+      if (!dryRun) {
+        byte[] playBytes = wavToPlay;
+        var thread = new Thread(() => {
+          lock (SoundLock) {
+            try {
+              using (var ms = new MemoryStream(playBytes))
+              using (var sp = new SoundPlayer(ms)) {
                 sp.PlaySync();
               }
-              return;
-            }
-          } catch { }
-
-          try {
-            byte[] wav = GenerateFallbackChimeWav(category);
-            using (var ms = new MemoryStream(wav))
-            using (var sp = new SoundPlayer(ms)) {
-              sp.PlaySync();
-            }
-          } catch { }
-        }
-      });
-      thread.IsBackground = true;
-      thread.Start();
+            } catch { }
+          }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+      }
 
       var res = new Dictionary<string, object>();
       res["event"] = "sound_played";
       res["id"] = id;
       res["ok"] = true;
       res["mode"] = mode;
+      if (!string.IsNullOrEmpty(fallbackReason)) {
+        res["fallbackReason"] = fallbackReason;
+      }
+      if (mode == "cached_mp3") {
+        res["sampleRate"] = (int)decodedSampleRate;
+        res["channels"] = (int)decodedChannels;
+        res["pcmBytes"] = decodedPcmBytes;
+      }
       Emit(res);
     }
 

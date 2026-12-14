@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildWin32ToastXml, escapeXml } from '../src/notifiers/win32.mjs';
+import { createWin32ToastClient } from '../src/notifiers/win32-toast-client.mjs';
+import { detectAntigravityInstallation, extractEmbeddedSoundFiles } from '../src/core/compat.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const HOST_EXE_PATH = path.resolve(__dirname, '..', 'dist', 'plugin', 'notifiers', 'win32-toast-host.exe');
 
 test('escapeXml escapes special XML characters', () => {
   assert.equal(escapeXml(`A & B <tag> "x" 'y'`), 'A &amp; B &lt;tag&gt; &quot;x&quot; &apos;y&apos;');
@@ -41,3 +51,59 @@ test('buildWin32ToastXml renders launch, inline reply input, and Allow Once / Re
   assert.ok(xml.includes('content="拒绝"'));
   assert.ok(xml.includes('<audio silent="true"/>'));
 });
+
+test(
+  'win32-toast-host decodes Antigravity MP3s via Media Foundation in dryRun mode and reports fallback reasons',
+  { skip: process.platform !== 'win32' || !fs.existsSync(HOST_EXE_PATH) },
+  async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-host-audio-'));
+    const client = createWin32ToastClient({ exePath: HOST_EXE_PATH });
+    try {
+      const missingRes = await client.playSound({
+        filePath: '',
+        category: 'reply_finished',
+        dryRun: true
+      });
+      assert.equal(missingRes.ok, true);
+      assert.equal(missingRes.mode, 'synth_wav');
+      assert.equal(missingRes.fallbackReason, 'cache_missing');
+
+      const badMp3Path = path.join(tmpDir, 'corrupt.mp3');
+      fs.writeFileSync(badMp3Path, Buffer.from('not-a-valid-mp3-file'));
+      const corruptRes = await client.playSound({
+        filePath: badMp3Path,
+        category: 'needs_you',
+        dryRun: true
+      });
+      assert.equal(corruptRes.ok, true);
+      assert.equal(corruptRes.mode, 'synth_wav');
+      assert.ok(typeof corruptRes.fallbackReason === 'string' && corruptRes.fallbackReason.length > 0);
+
+      const install = detectAntigravityInstallation();
+      if (install.languageServerPath) {
+        const extracted = await extractEmbeddedSoundFiles(install.languageServerPath);
+        if (extracted.supported && Object.keys(extracted.files).length > 0) {
+          for (const [name, buf] of Object.entries(extracted.files)) {
+            const mp3Path = path.join(tmpDir, name);
+            fs.writeFileSync(mp3Path, buf);
+            const category = name.includes('ActionRequired') ? 'needs_you' : 'reply_finished';
+            const res = await client.playSound({
+              filePath: mp3Path,
+              category,
+              dryRun: true
+            });
+            assert.equal(res.ok, true, `${name} should decode ok`);
+            assert.equal(res.mode, 'cached_mp3', `${name} should decode via Media Foundation`);
+            assert.equal(res.sampleRate, 48000);
+            assert.equal(res.channels, 2);
+            assert.ok(res.pcmBytes > 100000);
+            assert.equal(res.fallbackReason, undefined);
+          }
+        }
+      }
+    } finally {
+      client.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+);

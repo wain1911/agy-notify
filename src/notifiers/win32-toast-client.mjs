@@ -197,11 +197,12 @@ export function createWin32ToastClient({
         unmuteMaster: Boolean(unmuteMaster)
       });
     },
-    playSound({ filePath = '', category = 'reply_finished' } = {}) {
+    playSound({ filePath = '', category = 'reply_finished', dryRun = false } = {}) {
       return sendCommand({
         cmd: 'play_sound',
         filePath: String(filePath || ''),
-        category: String(category || 'reply_finished')
+        category: String(category || 'reply_finished'),
+        ...(dryRun ? { dryRun: true } : {})
       });
     },
     close() {

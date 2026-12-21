@@ -5,7 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { saveConfig } from '../src/shared/config.mjs';
-import { createBridgeServer, syncEmbeddedSoundCache } from '../src/daemon/cdp-bridge.mjs';
+import {
+  createBridgeServer,
+  isTargetAppPage,
+  syncEmbeddedSoundCache
+} from '../src/daemon/cdp-bridge.mjs';
 
 test('createBridgeServer handles /health, auth, /event, /dismiss, and /test-local', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notify-bridge-'));
@@ -742,4 +746,69 @@ test('syncEmbeddedSoundCache lazily extracts sounds on fallback notification and
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('isTargetAppPage accepts HTTP/HTTPS localhost targets and rejects non-app targets', () => {
+  assert.equal(
+    isTargetAppPage({
+      type: 'page',
+      title: 'Antigravity',
+      url: 'http://127.0.0.1:50479/c/abc-123',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1'
+    }),
+    true
+  );
+  assert.equal(
+    isTargetAppPage({
+      type: 'page',
+      title: 'Antigravity',
+      url: 'https://localhost:43210/c/abc-123',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/2'
+    }),
+    true
+  );
+  assert.equal(
+    isTargetAppPage({
+      type: 'page',
+      title: 'Launchpad',
+      url: 'http://127.0.0.1:50479/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/3'
+    }),
+    false
+  );
+  assert.equal(
+    isTargetAppPage({
+      type: 'page',
+      title: 'Blank',
+      url: 'data:text/html,<html></html>',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/4'
+    }),
+    false
+  );
+  assert.equal(
+    isTargetAppPage({
+      type: 'iframe',
+      title: 'Plugin',
+      url: 'plugin://agy-market/?token=1',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/5'
+    }),
+    false
+  );
+  assert.equal(
+    isTargetAppPage({
+      type: 'page',
+      title: 'External',
+      url: 'https://example.com/c/abc',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/6'
+    }),
+    false
+  );
+  assert.equal(
+    isTargetAppPage({
+      type: 'page',
+      title: 'No WS',
+      url: 'http://127.0.0.1:50479/c/abc-123'
+    }),
+    false
+  );
 });

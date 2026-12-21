@@ -23,10 +23,14 @@ export const CRITICAL_STATIC_MARKERS = [
   'interaction-continue-button',
   'interaction-skip-button',
   'ask-question-option',
-  'Message input',
+  'agent-input-box',
   'antigravityActionRequired.mp3',
   'antigravityCascadeDone.mp3'
 ];
+
+export const CRITICAL_STATIC_MARKER_ALIASES = {
+  'agent-input-box': ['agent-input-box', 'data-lexical-editor', 'Message input']
+};
 
 export const ADVISORY_STATIC_MARKERS = [
   'conversation-row-',
@@ -366,7 +370,10 @@ export async function inspectLanguageServerBundle(languageServerPath) {
   try {
     const txt = res.entries['main.js'].toString('utf8');
 
-    const missingCritical = CRITICAL_STATIC_MARKERS.filter((m) => !txt.includes(m));
+    const missingCritical = CRITICAL_STATIC_MARKERS.filter((m) => {
+      const candidates = CRITICAL_STATIC_MARKER_ALIASES[m] || [m];
+      return !candidates.some((alias) => txt.includes(alias));
+    });
     const missingAdvisory = ADVISORY_STATIC_MARKERS.filter((m) => !txt.includes(m));
     const scopeEnumValid =
       /PermissionScope\s*=\s*\{[^}]*ONCE\s*:\s*1[^}]*CONVERSATION\s*:\s*2/.test(txt);

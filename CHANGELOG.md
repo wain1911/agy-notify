@@ -5,6 +5,36 @@ All notable changes to **agy-notify** are documented in this file.
 
 ---
 
+## [1.1.2] - 2026-12-21
+
+### 中文更新说明
+
+#### 兼容与修复（适配 Antigravity 2.42.0）
+- **修复 CDP 无法连接 Antigravity `2.42.0` 本地 HTTP 窗口的问题**：
+  - [src/daemon/cdp-bridge.mjs](src/daemon/cdp-bridge.mjs) 导出并更新 `isTargetAppPage`，将本地目标页面匹配规则从 `^https://` 放宽为 `^https?://(?:127\.0\.0\.1|localhost):\d+\/`，解决 Antigravity `2.42.0` 改用 `http://127.0.0.1:<port>/...` 后守护进程退化为 `hooks-fallback` 模式的问题。
+- **修复内置多语言化导致静态兼容体检误报与输入框定位脆弱的问题**：
+  - [src/core/compat.mjs](src/core/compat.mjs) 将 `CRITICAL_STATIC_MARKERS` 中的 `'Message input'` 替换为 `'agent-input-box'`，并引入 `CRITICAL_STATIC_MARKER_ALIASES`（兼容 `agent-input-box` / `data-lexical-editor` / 旧版 `Message input`），解决 `2.42.0` 将 `"Message input"` 迁入 `i18n/*.json` 后触发 `static_missing_Message input` 阻塞告警的问题。
+  - [src/daemon/renderer-probe.js](src/daemon/renderer-probe.js) 统一采用 `CHAT_INPUT_SELECTOR`（优先匹配 `[data-testid="agent-input-box"] [data-lexical-editor="true"][contenteditable="true"]`，兼容中英文 `aria-label` 与 `combobox` / `textbox` 角色），并将探针升级至 `1.13.0`。
+- **补全原生中文审批按钮与永久授权拦截规则**：
+  - [src/daemon/renderer-probe.js](src/daemon/renderer-probe.js) 扩展 `STRONG_APPROVAL_RE`、`REJECT_SIBLING_RE`、`ALLOW_ONCE_PRIORITY_RE`、`ALLOW_ONCE_RE` 与 `DISALLOWED_ALLOW_RE`，支持 Antigravity `2.42.0` 原生中文审批文案（如 `是，仅允许这一次`、`是，允许`、`跳过`、`批准并继续`），并严格拦截 `是，并始终允许`、`是，在此项目中始终允许`、`是，全局保存规则`、`始终允许` 等永久授权项。
+- **运行时版本号读取兼容 `appVersion`**：
+  - [src/daemon/renderer-probe.js](src/daemon/renderer-probe.js) 的 `runRuntimeSelfCheck` 优先读取 `window.__APP_CONFIG__.appVersion`（并保留 `version` 与 `User-Agent` 回退）。
+
+### English
+
+#### Compatibility & Fixes (Antigravity 2.42.0)
+- **Fixed CDP Attachment Failure on Antigravity `2.42.0` HTTP Renderer Targets**:
+  - Exported and updated `isTargetAppPage` in [src/daemon/cdp-bridge.mjs](src/daemon/cdp-bridge.mjs) to match both `http://` and `https://` loopback renderer pages (`^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/`), preventing fallback to `hooks-fallback` mode when Antigravity `2.42.0` serves the main window over `http://127.0.0.1:<port>/`.
+- **Fixed Localization-Induced Static Check False Positive & Composer Selectors**:
+  - Replaced literal `'Message input'` in `CRITICAL_STATIC_MARKERS` ([src/core/compat.mjs](src/core/compat.mjs)) with `'agent-input-box'` plus `CRITICAL_STATIC_MARKER_ALIASES` (`['agent-input-box', 'data-lexical-editor', 'Message input']`), eliminating false `static_missing_Message input` blocking alerts after Antigravity `2.42.0` moved `"Message input"` into `i18n/*.json`.
+  - Unified chat composer lookup via `CHAT_INPUT_SELECTOR` in [src/daemon/renderer-probe.js](src/daemon/renderer-probe.js) (preferring `[data-testid="agent-input-box"] [data-lexical-editor="true"][contenteditable="true"]` with `combobox` / `textbox` fallbacks) and bumped renderer probe version to `1.13.0`.
+- **Expanded Native `zh-CN` Approval Matching & Permanent-Scope Guards**:
+  - Updated approval regexes and `DISALLOWED_ALLOW_RE` in [src/daemon/renderer-probe.js](src/daemon/renderer-probe.js) to support localized Chinese prompts (`是，仅允许这一次`, `是，允许`, `跳过`, `批准并继续`) while strictly blocking permanent scopes (`是，并始终允许`, `是，在此项目中始终允许`, `是，全局保存规则`, `始终允许`).
+- **Runtime Version Detection for `appVersion`**:
+  - Updated `runRuntimeSelfCheck` in [src/daemon/renderer-probe.js](src/daemon/renderer-probe.js) to read `window.__APP_CONFIG__.appVersion` before falling back to `version` and `User-Agent`.
+
+---
+
 ## [1.1.1] - 2026-12-15
 
 ### 中文更新说明

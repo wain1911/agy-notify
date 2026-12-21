@@ -152,10 +152,10 @@ function fetchTargets(port) {
   });
 }
 
-function isTargetAppPage(target) {
+export function isTargetAppPage(target) {
   if (!target || target.type !== 'page' || !target.webSocketDebuggerUrl) return false;
   const url = String(target.url || '');
-  if (!/^https:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(url)) return false;
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(url)) return false;
   if (String(target.title || '').includes('Launchpad')) return false;
   return true;
 }
@@ -1764,7 +1764,7 @@ async function runDaemon() {
         if (attached.has(wsUrl)) {
           const existing = attached.get(wsUrl);
           const alive = await existing.client
-            .evaluate("window.__agyNotifyProbe?.version === '1.12.0'")
+            .evaluate("window.__agyNotifyProbe?.version === '1.13.0'")
             .catch(() => false);
           if (alive) continue;
           existing.client.close();

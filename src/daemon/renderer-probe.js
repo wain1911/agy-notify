@@ -617,16 +617,19 @@
   }
 
   const STRONG_APPROVAL_RE =
-    /^(Always Allow|Allow Once|Allow for This Conversation|Allow This Conversation|Allow in This Workspace|Run Command|Approve|Permit|Accept All|Yes,\s*(?:and\s+)?(?:always\s+)?allow\b.*|总是允许|允许一次|允许本次|本次对话允许|批准|同意执行|允许执行)$/i;
+    /^(Always Allow|Allow Once|Allow for This Conversation|Allow This Conversation|Allow in This Workspace|Run Command|Approve|Approve\s*&\s*proceed|Permit|Accept All|Yes,\s*(?:and\s+)?(?:always\s+)?allow\b.*|Yes,\s*save\s+rule\b.*|总是允许|始终允许.*|允许一次|允许本次|本次对话允许|批准|批准并继续|同意执行|允许执行|全部接受|是[，,]\s*(?:仅|并)?(?:始终)?允许.*|是[，,]\s*(?:在此|全局).*)$/i;
   const CONTEXTUAL_APPROVAL_RE =
     /^(Allow|Run|Proceed|Accept|Confirm|允许|执行|继续|运行|接受|确认|继续执行)$/i;
   const REJECT_SIBLING_RE =
-    /^(Reject|Deny|Decline|Cancel|Don't Allow|Do Not Allow|Dismiss|拒绝|不允许|取消)$/i;
+    /^(Reject|Deny|Decline|Cancel|Skip|Don't Allow|Do Not Allow|Dismiss|拒绝|不允许|取消|跳过)$/i;
   const ALLOW_ONCE_PRIORITY_RE =
-    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|Yes,\s*allow(?:\s+this\s+time|\s+for\s+this\s+task|\s+this\s+download|\s+downloads\s+from\b.*\bfor\s+this\s+run)?|允许一次|允许本次|本次对话允许|允许执行|同意执行)$/i;
+    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|Approve\s*&\s*proceed|Yes,\s*allow(?:\s+(?:this\s+time|for\s+this\s+task|for\s+this\s+conversation|in\s+this\s+conversation|this\s+download|downloads\s+from\b.*\b(?:for\s+this\s+run|in\s+this\s+conversation)))?|允许一次|允许本次|本次对话允许|允许执行|同意执行|批准并继续|是[，,]\s*仅允许这一次|是[，,]\s*允许|是[，,]\s*在此(?:对话|任务)中允许.*|是[，,]\s*在本次运行中允许.*)$/i;
   const ALLOW_ONCE_RE =
-    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|Allow|Run|Approve|Permit|Proceed|Accept|Confirm|Yes,\s*allow(?:\s+this\s+time|\s+for\s+this\s+task|\s+this\s+download|\s+downloads\s+from\b.*\bfor\s+this\s+run)?|允许一次|允许本次|本次对话允许|允许执行|同意执行|批准|允许|执行|继续|运行|接受|确认|继续执行)$/i;
-  const DISALLOWED_ALLOW_RE = /always\s+allow|globally|in\s+this\s+project|总是允许|workspace/i;
+    /^(Allow Once|Allow for This Conversation|Allow This Conversation|Run Command|Allow|Run|Approve|Approve\s*&\s*proceed|Permit|Proceed|Accept|Confirm|Yes,\s*allow(?:\s+(?:this\s+time|for\s+this\s+task|for\s+this\s+conversation|in\s+this\s+conversation|this\s+download|downloads\s+from\b.*\b(?:for\s+this\s+run|in\s+this\s+conversation)))?|允许一次|允许本次|本次对话允许|允许执行|同意执行|批准并继续|批准|允许|执行|继续|运行|接受|确认|继续执行|是[，,]\s*仅允许这一次|是[，,]\s*允许|是[，,]\s*在此(?:对话|任务)中允许.*|是[，,]\s*在本次运行中允许.*)$/i;
+  const DISALLOWED_ALLOW_RE =
+    /always\s+allow|globally|in\s+this\s+project|workspace|save\s+rule\s+(?:for\s+.+\s+)?globally|总是允许|始终允许|全局|此项目|工作区/i;
+  const CHAT_INPUT_SELECTOR =
+    '[data-testid="agent-input-box"] [data-lexical-editor="true"][contenteditable="true"], [data-testid="agent-input-box"] [contenteditable="true"], [data-lexical-editor="true"][contenteditable="true"], [aria-label="Message input"][contenteditable="true"], [contenteditable="true"][role="combobox"], [contenteditable="true"][role="textbox"], textarea[aria-label*="Message" i], textarea';
 
   function isElementDisabled(el) {
     if (!el) return true;
@@ -649,7 +652,7 @@
       .trim()
       .replace(/^\d+\s+/, '')
       .replace(
-        /^\d+(?=(?:Yes,|Allow|Always|Deny|Reject|Run|Approve|Proceed|Accept|Confirm|允许|总是|拒绝|运行|批准|接受|确认|继续))/i,
+        /^\d+(?=(?:Yes,|Allow|Always|Deny|Reject|Skip|Run|Approve|Proceed|Accept|Confirm|是[，,]|允许|总是|始终|拒绝|跳过|运行|批准|接受|确认|继续))/i,
         ''
       )
       .trim();
@@ -1022,9 +1025,7 @@
   function focusChatInput() {
     try {
       window.focus();
-      const candidates = document.querySelectorAll(
-        '[aria-label="Message input"][contenteditable="true"], [contenteditable="true"][role="combobox"], textarea[aria-label*="Message" i], textarea'
-      );
+      const candidates = document.querySelectorAll(CHAT_INPUT_SELECTOR);
       for (const el of candidates) {
         if (!isElementVisible(el)) continue;
         if (typeof el.focus === 'function') el.focus();
@@ -1305,11 +1306,7 @@
 
   async function runRuntimeSelfCheck() {
     const csrf = resolveCsrfToken();
-    const hasChatInput = Boolean(
-      document.querySelector?.(
-        '[aria-label="Message input"][contenteditable="true"], [contenteditable="true"][role="combobox"], textarea[aria-label*="Message" i], textarea'
-      )
-    );
+    const hasChatInput = Boolean(document.querySelector?.(CHAT_INPUT_SELECTOR));
     const [audioActionRequiredOk, audioCascadeDoneOk] = await Promise.all([
       probeAudioUrl('/antigravityActionRequired.mp3'),
       probeAudioUrl('/antigravityCascadeDone.mp3')
@@ -1341,10 +1338,8 @@
 
     let antigravityVersion = '';
     try {
-      const cfgVer =
-        typeof window.__APP_CONFIG__?.version === 'string'
-          ? window.__APP_CONFIG__.version.trim()
-          : '';
+      const rawCfgVer = window.__APP_CONFIG__?.appVersion || window.__APP_CONFIG__?.version;
+      const cfgVer = typeof rawCfgVer === 'string' ? rawCfgVer.trim() : '';
       if (cfgVer) {
         antigravityVersion = cfgVer;
       } else {
@@ -1404,7 +1399,7 @@
   }
 
   window.__agyNotifyProbe = {
-    version: '1.12.0',
+    version: '1.13.0',
     configure({ bridgeUrl, bridgeToken, config }) {
       if (bridgeUrl) state.bridgeUrl = bridgeUrl;
       if (bridgeToken) state.bridgeToken = bridgeToken;

@@ -220,6 +220,33 @@ test('inspectLanguageServerBundle validates critical markers, detects missing on
     const degRes = await inspectLanguageServerBundle(nonZipBin);
     assert.equal(degRes.ok, true);
     assert.equal(degRes.degraded, true);
+
+    const legacyBin = path.join(tmpDir, 'ls-legacy.exe');
+    const legacyBundle =
+      CRITICAL_STATIC_MARKERS.filter((m) => m !== 'agent-input-box').join(' ') +
+      ' Message input PermissionScope={ONCE:1,CONVERSATION:2}';
+    fs.writeFileSync(legacyBin, buildSyntheticEmbeddedZipBinary(legacyBundle));
+    const legacyRes = await inspectLanguageServerBundle(legacyBin);
+    assert.equal(legacyRes.ok, true);
+    assert.deepEqual(legacyRes.missingCritical, []);
+
+    const lexicalOnlyBin = path.join(tmpDir, 'ls-lexical.exe');
+    const lexicalBundle =
+      CRITICAL_STATIC_MARKERS.filter((m) => m !== 'agent-input-box').join(' ') +
+      ' data-lexical-editor PermissionScope={ONCE:1,CONVERSATION:2}';
+    fs.writeFileSync(lexicalOnlyBin, buildSyntheticEmbeddedZipBinary(lexicalBundle));
+    const lexicalRes = await inspectLanguageServerBundle(lexicalOnlyBin);
+    assert.equal(lexicalRes.ok, true);
+    assert.deepEqual(lexicalRes.missingCritical, []);
+
+    const missingComposerBin = path.join(tmpDir, 'ls-nocomposer.exe');
+    const noComposerBundle =
+      CRITICAL_STATIC_MARKERS.filter((m) => m !== 'agent-input-box').join(' ') +
+      ' PermissionScope={ONCE:1,CONVERSATION:2}';
+    fs.writeFileSync(missingComposerBin, buildSyntheticEmbeddedZipBinary(noComposerBundle));
+    const noComposerRes = await inspectLanguageServerBundle(missingComposerBin);
+    assert.equal(noComposerRes.ok, false);
+    assert.deepEqual(noComposerRes.missingCritical, ['agent-input-box']);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

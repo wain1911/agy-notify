@@ -1178,3 +1178,118 @@ test('renderer-probe getConversationMeta falls back to localStorage csrfToken an
 
   harness.window.__agyNotifyProbeCleanup();
 });
+
+test('renderer-probe 2.42.0: localized chat input selector, appVersion detection, and zh-CN approval scope guard', async () => {
+  const clicked = [];
+  let inputFocused = false;
+
+  const localizedChatInput = {
+    tagName: 'DIV',
+    isContentEditable: true,
+    offsetParent: {},
+    getBoundingClientRect: () => ({ width: 400, height: 40 }),
+    focus: () => {
+      inputFocused = true;
+    }
+  };
+
+  const card = { parentElement: null, querySelectorAll: () => [] };
+  const alwaysGlobalBtn = {
+    textContent: '1 是，全局保存规则',
+    offsetParent: {},
+    parentElement: card,
+    getBoundingClientRect: () => ({ width: 120, height: 28 }),
+    click: () => clicked.push('global')
+  };
+  const alwaysProjectBtn = {
+    textContent: '2 是，在此项目中始终允许',
+    offsetParent: {},
+    parentElement: card,
+    getBoundingClientRect: () => ({ width: 120, height: 28 }),
+    click: () => clicked.push('project')
+  };
+  const alwaysBtn = {
+    textContent: '3 是，并始终允许',
+    offsetParent: {},
+    parentElement: card,
+    getBoundingClientRect: () => ({ width: 120, height: 28 }),
+    click: () => clicked.push('always')
+  };
+  const allowOnceZhBtn = {
+    textContent: '4 是，仅允许这一次',
+    offsetParent: {},
+    parentElement: card,
+    getBoundingClientRect: () => ({ width: 120, height: 28 }),
+    click: () => clicked.push('once_zh')
+  };
+  const skipBtn = {
+    textContent: '跳过',
+    offsetParent: {},
+    parentElement: card,
+    getBoundingClientRect: () => ({ width: 70, height: 28 }),
+    click: () => clicked.push('skip')
+  };
+  card.querySelectorAll = (sel) => {
+    if (sel.includes('code')) return [{ textContent: 'npm run verify' }];
+    return [alwaysGlobalBtn, alwaysProjectBtn, alwaysBtn, allowOnceZhBtn, skipBtn];
+  };
+
+  const harness = createProbeHarness({
+    buttons: [alwaysGlobalBtn, alwaysProjectBtn, alwaysBtn, allowOnceZhBtn, skipBtn],
+    nodesBySelector: {
+      '[data-testid="agent-input-box"] [data-lexical-editor="true"][contenteditable="true"], [data-testid="agent-input-box"] [contenteditable="true"], [data-lexical-editor="true"][contenteditable="true"], [aria-label="Message input"][contenteditable="true"], [contenteditable="true"][role="combobox"], [contenteditable="true"][role="textbox"], textarea[aria-label*="Message" i], textarea':
+        localizedChatInput
+    }
+  });
+  harness.window.__APP_CONFIG__ = {
+    productName: 'antigravity',
+    appVersion: '2.42.0',
+    csrfToken: ''
+  };
+  const origQSA = harness.document.querySelectorAll;
+  harness.document.querySelectorAll = (sel) => {
+    if (sel.includes('agent-input-box')) return [localizedChatInput];
+    return origQSA(sel);
+  };
+
+  const selfCheck = await harness.window.__agyNotifyProbe.runRuntimeSelfCheck();
+  assert.equal(selfCheck.hasChatInput, true);
+  assert.equal(selfCheck.antigravityVersion, '2.42.0');
+
+  const inputRes = harness.window.__agyNotifyProbe.focusChatInput();
+  assert.equal(inputRes.ok, true);
+  assert.equal(inputFocused, true);
+
+  const allowRes = harness.window.__agyNotifyProbe.clickApprovalAction({
+    decision: 'allow_once',
+    expectedSummary: 'npm run verify'
+  });
+  assert.equal(allowRes.ok, true);
+  assert.equal(allowRes.clickedText, '是，仅允许这一次');
+  assert.deepEqual(clicked, ['once_zh']);
+
+  // Verify permanent zh-CN options are strictly blocked even in inline-permission-scope-2 and dock opt1
+  const scope2Permanent = {
+    textContent: '是，在此项目中始终允许',
+    offsetParent: {},
+    getBoundingClientRect: () => ({ width: 100, height: 24 }),
+    click: () => clicked.push('bad-scope2')
+  };
+  const inlineCard = {
+    offsetParent: {},
+    getBoundingClientRect: () => ({ width: 200, height: 80 }),
+    querySelectorAll: () => [scope2Permanent],
+    querySelector: (sel) => (sel === '[data-testid="inline-permission-scope-2"]' ? scope2Permanent : null)
+  };
+  const harness2 = createProbeHarness();
+  harness2.document.querySelectorAll = (sel) => {
+    if (sel === '[data-testid="inline-permission-card"]') return [inlineCard];
+    return [];
+  };
+  const blockedInlineRes = harness2.window.__agyNotifyProbe.clickApprovalAction({ decision: 'allow_once' });
+  assert.equal(blockedInlineRes.ok, false);
+  assert.deepEqual(clicked, ['once_zh']);
+
+  harness.window.__agyNotifyProbeCleanup();
+  harness2.window.__agyNotifyProbeCleanup();
+});
